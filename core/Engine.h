@@ -46,6 +46,8 @@ public:
         for (int i = 0; i < kMaxVoices; ++i) { voices[i].f1.prepare(sr); voices[i].f2.prepare(sr); }
         delay.prepare(sr);
         reverb.prepare(sr);
+        hyper.prepare(sr);
+        comp.prepare(sr);
         for (int i = 0; i < kNumParams; ++i) sm[i] = target[i];
         layoutKey[0] = -1;
         tickPos = 0;
@@ -57,6 +59,7 @@ public:
         stackN = 0;
         delay.reset();
         reverb.reset();
+        hyper.reset();
     }
 
     // ---------------------------------------------------------------- MIDI
@@ -141,6 +144,8 @@ private:
     SwarmTable tab;
     PingDelay delay;
     Reverb reverb;
+    Hyper hyper;
+    Compressor comp;
     float sr = 48000;
     float sm[kNumParams];
     float layoutKey[6] = { -1, 0, 0, 0, 0, 0 };
@@ -214,9 +219,11 @@ private:
         static const float beats[6] = { 0.25f, 0.5f, 0.75f, 1.0f, 1.5f, 2.0f };
         const float dSec = beats[std::max(0, std::min(5, (int) sm[pDlyTime]))] * 60.0f / std::max(40.0f, bpm);
         const float vol = std::pow(10.0f, sm[pVolume] / 20.0f);
-        const bool dOn = sm[pDlyMix] > 0.0005f, rOn = sm[pRevMix] > 0.0005f;
+        const bool dOn = sm[pDlyMix] > 0.0005f, rOn = sm[pRevMix] > 0.0005f, hOn = sm[pHyper] > 0.0005f, cOn = sm[pComp] > 0.0005f;
         for (int i = 0; i < ns; ++i) {
             float l = outL[i], r = outR[i];
+            if (hOn) hyper.process(l, r, sm[pHyper], sm[pHyperDet]);
+            if (cOn) comp.process(l, r, sm[pComp]);
             if (dOn) delay.process(l, r, dSec, sm[pDlyFb], sm[pDlyMix]);
             if (rOn) reverb.process(l, r, sm[pRevSize], sm[pRevDamp], sm[pRevMix]);
             outL[i] = softLimit(l * vol);

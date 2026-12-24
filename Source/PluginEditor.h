@@ -110,7 +110,7 @@ private:
     HengeView henge;
     CurveView curve1, curve2;
     IconButton prev, next;
-    TextLink patchButton, lightB, darkB, autoB;
+    TextLink patchButton, saveB, loadB, lightB, darkB, autoB;
     juce::LookAndFeel_V4 menuLook;
     std::unique_ptr<juce::FileChooser> chooser;
     float layoutKey[6] = { -1, 0, 0, 0, 0, 0 };
@@ -119,6 +119,8 @@ private:
     void build();
     void column(int x, int w, int& y, const juce::String& title, std::initializer_list<int> params);
     void showPatchMenu();
+    void savePatchAs();
+    void loadPatchFile();
     void stepPatch(int delta);
     void setThemeChoice(const juce::String&);
     juce::PopupMenu::Options menuOptions(juce::Component& target);

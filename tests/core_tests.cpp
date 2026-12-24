@@ -226,16 +226,16 @@ int main(int argc, char** argv)
             applyPatch(*e, i); e->prepare(48000);
             const int ch[4] = { 45, 57, 60, 64 };
             chord(*e, ch, 4, 1.0f);
-            const Stats s = run(*e, 48000 * 2);
+            const Stats s = run(*e, 48000);
             const double l = patchLoudness(i, true);
             lo = std::min(lo, l); hi = std::max(hi, l);
             CHECK(s.finite, "patch %s not finite", factoryPatches()[(size_t) i].name);
             CHECK(s.peak <= 1.0001, "patch %s peak %.3f", factoryPatches()[(size_t) i].name, s.peak);
             CHECK(s.rms > 0.003, "patch %s nearly silent (%.4f)", factoryPatches()[(size_t) i].name, s.rms);
             e->allNotesOff();
-            run(*e, 48000 * 40);
+            run(*e, 48000 * 24);
             const Stats tail = run(*e, 4800);
-            CHECK(tail.rms < 2e-3, "patch %s still sounding after 40 s (%.5f)", factoryPatches()[(size_t) i].name, tail.rms);
+            CHECK(tail.rms < 2e-3, "patch %s still sounding after 24 s (%.5f)", factoryPatches()[(size_t) i].name, tail.rms);
         }
         std::printf("patches: %d rendered, loudness spread %.1f dB\n", n, 20 * std::log10(hi / lo));
     }

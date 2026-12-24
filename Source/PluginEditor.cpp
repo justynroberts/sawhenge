@@ -364,7 +364,7 @@ void CurveView::paint(juce::Graphics& g)
 SawhengeEditor::SawhengeEditor(SawhengeProcessor& pr)
     : juce::AudioProcessorEditor(pr), proc(pr), content(*this), henge(*this), curve1(*this, pF1Type), curve2(*this, pF2Type),
       prev(*this, "Previous patch", kChevronLeft), next(*this, "Next patch", kChevronRight),
-      patchButton(*this, "Patch"), lightB(*this, "Light"), darkB(*this, "Dark"), autoB(*this, "Auto")
+      patchButton(*this, "Patch"), saveB(*this, "Save"), loadB(*this, "Load"), lightB(*this, "Light"), darkB(*this, "Dark"), autoB(*this, "Auto")
 {
     addAndMakeVisible(content);
     patchButton.strongFace = true;
@@ -398,12 +398,18 @@ void SawhengeEditor::build()
     content.addAndMakeVisible(henge);
     content.addAndMakeVisible(curve1);
     content.addAndMakeVisible(curve2);
-    for (auto* b : { (juce::Button*) &prev, (juce::Button*) &next, (juce::Button*) &patchButton, (juce::Button*) &lightB, (juce::Button*) &darkB, (juce::Button*) &autoB })
+    for (auto* b : { (juce::Button*) &prev, (juce::Button*) &next, (juce::Button*) &patchButton, (juce::Button*) &saveB, (juce::Button*) &loadB, (juce::Button*) &lightB, (juce::Button*) &darkB, (juce::Button*) &autoB })
         content.addAndMakeVisible(b);
 
     prev.setBounds(232, 12, 26, 26);
     next.setBounds(258, 12, 26, 26);
-    patchButton.setBounds(292, 10, 320, 30);
+    patchButton.setBounds(292, 10, 300, 30);
+    saveB.setBounds(608, 10, 52, 30);
+    loadB.setBounds(660, 10, 52, 30);
+    saveB.onClick = [this] { savePatchAs(); };
+    loadB.onClick = [this] { loadPatchFile(); };
+    saveB.setTitle("Save patch");
+    loadB.setTitle("Load patch");
     lightB.setBounds(kW - 24 - 156, 10, 52, 30);
     darkB.setBounds(kW - 24 - 104, 10, 52, 30);
     autoB.setBounds(kW - 24 - 52, 10, 52, 30);
@@ -420,6 +426,7 @@ void SawhengeEditor::build()
     int y = top;
     column(24, 184, y, "Saw", { pCount, pDetune, pShape, pFocus, pWidth, pPhase, pDrift, pAir });
     column(24, 184, y, "Layers", { pLow, pHigh, pSub, pNoise });
+    column(24, 184, y, "Effects", { pHyper, pHyperDet, pComp });
 
     // filters: curve, then eight controls in two columns
     auto filterBlock = [&](int x, int yy, const juce::String& title, int base, CurveView& curve) {
@@ -537,17 +544,14 @@ void SawhengeEditor::showPatchMenu()
 {
     juce::PopupMenu m;
     const auto& patches = factoryPatches();
-    juce::String group;
-    juce::PopupMenu sub;
-    for (size_t i = 0; i < patches.size(); ++i) {
-        if (group != patches[i].group) {
-            if (group.isNotEmpty()) m.addSubMenu(group, sub);
-            sub = juce::PopupMenu();
-            group = patches[i].group;
-        }
-        sub.addItem((int) i + 1, patches[i].name, true, proc.patchName == patches[i].name);
+    juce::StringArray groups;
+    for (auto& pt : patches) groups.addIfNotAlreadyThere(pt.group);
+    for (auto& grp : groups) {
+        juce::PopupMenu sub;
+        for (size_t i = 0; i < patches.size(); ++i)
+            if (grp == patches[i].group) sub.addItem((int) i + 1, patches[i].name, true, proc.patchName == patches[i].name);
+        m.addSubMenu(grp, sub);
     }
-    if (group.isNotEmpty()) m.addSubMenu(group, sub);
     juce::PopupMenu user;
     auto files = SawhengeProcessor::userPatchFolder().findChildFiles(juce::File::findFiles, false, "*.sawhenge");
     files.sort();
@@ -556,19 +560,43 @@ void SawhengeEditor::showPatchMenu()
     m.addSubMenu("Your patches", user);
     m.addSeparator();
     m.addItem(900, "Save patch as...");
+    m.addItem(902, "Load patch file...");
     m.addItem(901, "Show patch folder");
     m.showMenuAsync(menuOptions(patchButton), [this, files](int r) {
         if (r >= 1 && r < 900) proc.setCurrentProgram(r - 1);
         else if (r >= 1000 && r - 1000 < files.size()) proc.loadPatch(files[r - 1000]);
         else if (r == 901) { auto d = SawhengeProcessor::userPatchFolder(); d.createDirectory(); d.revealToUser(); }
-        else if (r == 900) {
-            auto dir = SawhengeProcessor::userPatchFolder();
-            dir.createDirectory();
-            chooser = std::make_unique<juce::FileChooser>("Save patch", dir.getChildFile(proc.patchName + ".sawhenge"), "*.sawhenge");
-            chooser->launchAsync(juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles | juce::FileBrowserComponent::warnAboutOverwriting,
-                [this](const juce::FileChooser& fc) { auto f = fc.getResult(); if (f != juce::File()) proc.savePatch(f.withFileExtension("sawhenge")); });
-        }
+        else if (r == 900) savePatchAs();
+        else if (r == 902) loadPatchFile();
     });
+}
+
+void SawhengeEditor::savePatchAs()
+{
+    auto dir = SawhengeProcessor::userPatchFolder();
+    dir.createDirectory();
+    chooser = std::make_unique<juce::FileChooser>("Save patch", dir.getChildFile(proc.patchName + ".sawhenge"), "*.sawhenge");
+    chooser->launchAsync(juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles | juce::FileBrowserComponent::warnAboutOverwriting,
+        [this](const juce::FileChooser& fc) {
+            const auto f = fc.getResult();
+            if (f == juce::File()) return;
+            if (!proc.savePatch(f.withFileExtension("sawhenge")))
+                juce::NativeMessageBox::showMessageBoxAsync(juce::MessageBoxIconType::WarningIcon, "Patch not saved", "Sawhenge could not write to " + f.getFullPathName() + ". Check the folder is writable.");
+        });
+}
+
+void SawhengeEditor::loadPatchFile()
+{
+    auto dir = SawhengeProcessor::userPatchFolder();
+    dir.createDirectory();
+    chooser = std::make_unique<juce::FileChooser>("Load patch", dir, "*.sawhenge");
+    chooser->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
+        [this](const juce::FileChooser& fc) {
+            const auto f = fc.getResult();
+            if (f == juce::File()) return;
+            if (!proc.loadPatch(f))
+                juce::NativeMessageBox::showMessageBoxAsync(juce::MessageBoxIconType::WarningIcon, "Patch not loaded", f.getFileName() + " is not a Sawhenge patch.");
+        });
 }
 
 void SawhengeEditor::timerCallback()

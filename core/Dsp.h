@@ -436,6 +436,68 @@ struct PingDelay {
     }
 };
 
+// ------------------------------------------------------------------ hyper
+// Four slowly moving taps per side, a unison thickener after the voices. Different from the saw
+// count: this smears the whole signal, filters and all.
+struct Hyper {
+    std::vector<float> bl, br;
+    int w = 0;
+    float ph[4] = { 0.0f, 0.27f, 0.51f, 0.76f };
+    float sr = 48000;
+    void prepare(float sampleRate) { sr = sampleRate; bl.assign((size_t) (sr * 0.05f) + 8, 0.0f); br = bl; w = 0; }
+    void reset() { std::fill(bl.begin(), bl.end(), 0.0f); std::fill(br.begin(), br.end(), 0.0f); }
+    inline float tap(const std::vector<float>& b, float d) const
+    {
+        const int n = (int) b.size();
+        float rp = (float) w - d;
+        if (rp < 0) rp += (float) n;
+        const int i0 = (int) rp;
+        const float f = rp - (float) i0;
+        return b[(size_t) i0] * (1 - f) + b[(size_t) ((i0 + 1) % n)] * f;
+    }
+    inline void process(float& l, float& r, float amount, float detune)
+    {
+        static const float rate[4] = { 0.31f, 0.47f, 0.62f, 0.83f };
+        static const float baseMs[4] = { 7.0f, 11.0f, 15.0f, 19.0f };
+        bl[(size_t) w] = l; br[(size_t) w] = r;
+        const float depth = (0.15f + 2.6f * detune * detune) * 0.001f * sr;
+        float t[4];
+        for (int k = 0; k < 4; ++k) {
+            ph[k] += rate[k] * (0.6f + detune) / sr;
+            if (ph[k] >= 1.0f) ph[k] -= 1.0f;
+            const float tri = 4.0f * std::fabs(ph[k] - 0.5f) - 1.0f;
+            const float d = baseMs[k] * 0.001f * sr + depth * (tri * (1.5f - 0.5f * tri * tri)); // rounded triangle
+            t[k] = tap((k & 1) ? br : bl, d);
+        }
+        w = (w + 1) % (int) bl.size();
+        const float dry = 1.0f - 0.3f * amount, wet = amount * 0.5f;
+        l = l * dry + wet * (t[0] + t[2] + 0.4f * t[1]);
+        r = r * dry + wet * (t[1] + t[3] + 0.4f * t[0]);
+    }
+};
+
+// ------------------------------------------------------------------ compressor
+// One control. More means a lower threshold and more make-up, so it gets denser, not quieter.
+struct Compressor {
+    float env = 0, sr = 48000;
+    float reduction = 0; // dB, for anyone who wants to show it
+    void prepare(float sampleRate) { sr = sampleRate; env = 0; }
+    inline void process(float& l, float& r, float amount)
+    {
+        const float peak = std::max(std::fabs(l), std::fabs(r));
+        const float c = peak > env ? 1.0f - std::exp(-1.0f / (0.004f * sr)) : 1.0f - std::exp(-1.0f / (0.14f * sr));
+        env += c * (peak - env);
+        const float thr = -4.0f - 24.0f * amount;
+        const float ratio = 1.5f + 4.5f * amount;
+        const float lvl = 20.0f * std::log10(env + 1e-6f);
+        const float over = lvl - thr;
+        reduction = over > 0 ? over * (1.0f - 1.0f / ratio) : 0.0f;
+        const float makeup = -thr * (1.0f - 1.0f / ratio) * 0.55f;
+        const float g = std::pow(10.0f, (makeup - reduction) / 20.0f);
+        l *= g; r *= g;
+    }
+};
+
 // ------------------------------------------------------------------ reverb (8-line FDN)
 struct Reverb {
     static constexpr int N = 8;

@@ -16,6 +16,7 @@ enum P : int {
     pVelAmp, pVelCut, pWheelCut,
     pLfoRate, pLfoShape, pLfoDetune, pLfoPitch,
     pDlyMix, pDlyTime, pDlyFb, pRevMix, pRevSize, pRevDamp,
+    pHyper, pHyperDet, pComp,
     pVolume,
     kNumParams
 };
@@ -100,6 +101,10 @@ inline const ParamDef& def(int p)
         { "revMix",  "Reverb",      0, 1, 0.2f,    1, kFloat, "%", nullptr },
         { "revSize", "Size",        0, 1, 0.6f,    1, kFloat, "%", nullptr },
         { "revDamp", "Damping",     0, 1, 0.4f,    1, kFloat, "%", nullptr },
+
+        { "hyper",   "Hyper",       0, 1, 0,       1, kFloat, "%", nullptr },
+        { "hyperDet","Hyper detune",0, 1, 0.4f,    1, kFloat, "%", nullptr },
+        { "comp",    "Compress",    0, 1, 0,       1, kFloat, "%", nullptr },
 
         { "volume",  "Volume",    -24, 12, 0,      1, kFloat, "dB", nullptr },
     };

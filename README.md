@@ -65,10 +65,21 @@ Morph means something different in each model, and the curve above the controls 
 
 Ladder, State and Scream run twice per sample so they stay in tune and stable near the top.
 
+## Effects
+
+| Effect | What it does |
+| --- | --- |
+| Hyper | Four moving taps per side that thicken the whole signal after the filters. Hyper detune sets how far they move |
+| Compress | One control. More lowers the threshold and adds make-up gain, so the sound gets denser |
+| Delay | Tempo-synced ping-pong, 1/16 to 1/2 |
+| Reverb | Eight-line hall with size and damping |
+
+Order is Hyper, Compress, Delay, Reverb, then a soft limiter.
+
 ## Playing
 
-- 32 factory patches in six groups, level-matched. The arrows step through them, the name opens the list.
-- "Save patch as..." writes a `.sawhenge` file to `Documents/Fintonlabs/Sawhenge Patches`.
+- 102 factory patches in seven groups, level-matched. The arrows step through them, the name opens the list.
+- Save and Load sit next to the patch name. Patches are `.sawhenge` files, kept by default in `Documents/Fintonlabs/Sawhenge Patches`, and anything in that folder also shows under "Your patches".
 - Drag a row sideways to change it. Shift drags finely, double-click resets, the mouse wheel and arrow keys work too.
 - Every control is a host automation parameter. Pitch bend, mod wheel (to cutoff) and sustain pedal are wired in.
 - Light, Dark or Auto, saved with the project. The window resizes from the corner.
