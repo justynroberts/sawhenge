@@ -147,7 +147,8 @@ void SawhengeProcessor::setCurrentProgram(int index)
     setDefaults(v);
     for (auto& kv : patches[(size_t) index].v) v[kv.first] = kv.second;
     v[pVolume] += patchTrimDb(index);
-    for (int p = 0; p < kNumParams; ++p) params[p]->setValueNotifyingHost(params[p]->convertTo0to1(v[p]));
+    for (int p = 0; p < kNumParams; ++p)
+        if (!isMachineParam(p)) params[p]->setValueNotifyingHost(params[p]->convertTo0to1(v[p]));
     patchName = patches[(size_t) index].name;
 }
 
@@ -200,7 +201,10 @@ bool SawhengeProcessor::loadPatch(const juce::File& file)
     if (xml == nullptr) return false;
     auto state = juce::ValueTree::fromXml(*xml);
     if (!state.isValid() || !state.hasType(apvts.state.getType())) return false;
+    const float eco = raw[pEco]->load(), cores = raw[pThreads]->load(); // machine settings stay as they are
     apvts.replaceState(state);
+    params[pEco]->setValueNotifyingHost(params[pEco]->convertTo0to1(eco));
+    params[pThreads]->setValueNotifyingHost(params[pThreads]->convertTo0to1(cores));
     patchName = file.getFileNameWithoutExtension();
     return true;
 }

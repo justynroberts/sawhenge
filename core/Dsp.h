@@ -104,6 +104,9 @@ struct SwarmTable {
     }
 };
 
+// Eco halves the stack above 16 saws. Level is normalised, so it gets thinner, not quieter.
+inline int effectiveCount(int count, bool eco) { return (eco && count > 16) ? std::max(16, count / 2) : count; }
+
 inline float detuneScale(float detune) // detune 0..1 -> fractional frequency offset at pos = 1
 {
     const float cents = 120.0f * detune * detune;
@@ -195,6 +198,7 @@ struct Filter {
     } ch[2];
 
     int type = fOff;
+    bool twice = true; // two passes per sample; Eco runs one
     float sr = 48000;
     float g = 0, G = 0, k = 0, kden = 1, drv = 1, post = 1;
     float mix[5] = { 0, 0, 0, 0, 1 };
@@ -221,13 +225,14 @@ struct Filter {
         }
     }
 
-    void set(int newType, float fc, float res, float drive, float morph)
+    void set(int newType, float fc, float res, float drive, float morph, bool twoPass = true)
     {
         if (newType != type) { type = newType; reset(); }
+        twice = twoPass;
         res = std::max(0.0f, std::min(1.0f, res));
         morph = std::max(0.0f, std::min(1.0f, morph));
         fc = std::max(16.0f, std::min(std::min(20000.0f, 0.45f * sr), fc));
-        const float sr2 = sr * 2.0f;
+        const float sr2 = twice ? sr * 2.0f : sr;
         switch (type) {
             case fLadder: {
                 g = std::tan(kPi * fc / sr2);
@@ -342,6 +347,7 @@ struct Filter {
         Ch& c = ch[chan];
         switch (type) {
             case fLadder: {
+                if (!twice) return ladderCore(c, x);
                 const float xm = 0.5f * (x + c.xPrev);
                 c.xPrev = x;
                 const float y0 = ladderCore(c, xm);
@@ -349,6 +355,7 @@ struct Filter {
             }
             case fState:
             case fScream: {
+                if (!twice) return svfCore(c, x);
                 const float xm = 0.5f * (x + c.xPrev);
                 c.xPrev = x;
                 const float y0 = svfCore(c, xm);

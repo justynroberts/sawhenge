@@ -6,7 +6,7 @@ cd "$(dirname "$0")"
 command -v cmake >/dev/null || { echo "CMake is missing. Install it with: brew install cmake"; exit 1; }
 
 echo "== core tests"
-c++ -O3 -std=c++17 -I core tests/core_tests.cpp -o /tmp/sawhenge_tests && /tmp/sawhenge_tests
+c++ -O3 -std=c++17 -pthread -I core tests/core_tests.cpp -o /tmp/sawhenge_tests && /tmp/sawhenge_tests
 echo "== engine timing on this machine"
 /tmp/sawhenge_tests --bench
 

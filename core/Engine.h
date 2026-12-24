@@ -2,12 +2,31 @@
 #pragma once
 #include "Dsp.h"
 #include <atomic>
+#include <condition_variable>
 #include <memory>
+#include <mutex>
+#include <thread>
+#if defined(__APPLE__)
+#include <fenv.h>
+#elif defined(__SSE__)
+#include <xmmintrin.h>
+#endif
 
 namespace sawhenge {
 
 constexpr int kMaxVoices = 16;
 constexpr int kTick = 16; // control rate in samples
+constexpr int kSeg = 256; // voices render this many samples at a time, in parallel when it pays
+constexpr int kMaxChunks = kSeg / kTick + 2;
+
+inline void flushDenormals()
+{
+#if defined(__APPLE__)
+    fesetenv(FE_DFL_DISABLE_DENORMS_ENV);
+#elif defined(__SSE__)
+    _mm_setcsr(_mm_getcsr() | 0x8040);
+#endif
+}
 
 struct Voice {
     bool active = false, held = false, sustained = false;
@@ -38,7 +57,19 @@ public:
         setDefaults(target);
         setDefaults(sm);
         for (int i = 0; i < kMaxVoices; ++i) voices[i].rng.s = 0x9e3779b9u * (uint32_t) (i + 1);
+        vbuf.assign((size_t) (kMaxVoices * 2 * kSeg), 0.0f);
     }
+
+    ~Engine()
+    {
+        { std::lock_guard<std::mutex> lk(poolMutex); quit = true; ++generation; }
+        poolCv.notify_all();
+        for (auto& t : workers) t.join();
+    }
+    Engine(const Engine&) = delete;
+    Engine& operator=(const Engine&) = delete;
+
+    int workerCount() const { return (int) workers.size(); }
 
     void prepare(float sampleRate)
     {
@@ -51,6 +82,10 @@ public:
         for (int i = 0; i < kNumParams; ++i) sm[i] = target[i];
         layoutKey[0] = -1;
         tickPos = 0;
+        if (workers.empty()) {
+            const int want = std::max(0, std::min(7, (int) std::thread::hardware_concurrency() - 1));
+            for (int i = 0; i < want; ++i) workers.emplace_back([this, i] { workerLoop(i); });
+        }
     }
 
     void reset()
@@ -129,11 +164,9 @@ public:
     {
         int done = 0;
         while (done < n) {
-            if (tickPos == 0) controlTick();
-            const int ns = std::min(n - done, kTick - tickPos);
-            renderChunk(outL + done, outR + done, ns);
-            tickPos = (tickPos + ns) % kTick;
-            done += ns;
+            const int seg = std::min(n - done, kSeg);
+            renderSegment(outL + done, outR + done, seg);
+            done += seg;
         }
     }
 
@@ -157,6 +190,20 @@ private:
     float lfoPhase = 0, lfoVal = 0, lfoHold = 0;
     float dScale = 0;
     Rng rng;
+
+    struct Globals { float sm[kNumParams]; float lfo; float dScale; };
+    Globals globals[kMaxChunks];
+    int chunkPos[kMaxChunks] = {}, chunkLen[kMaxChunks] = {}, nChunks = 0;
+    std::vector<float> vbuf; // per voice: left then right, kSeg each
+    int jobVoice[kMaxVoices] = {};
+
+    // worker pool: voices are independent, so each one is a job
+    std::vector<std::thread> workers;
+    std::mutex poolMutex;
+    std::condition_variable poolCv;
+    uint64_t generation = 0;
+    bool quit = false;
+    std::atomic<int> nextJob { 1 << 20 }, jobCount { 0 }, remaining { 0 }, activeWorkers { 0 };
 
     void pushStack(int n) { popStack(n); if (stackN < 32) stack[stackN++] = n; }
     void popStack(int n)
@@ -196,43 +243,125 @@ private:
             case 2: lfoVal = 1.0f - 2.0f * lfoPhase; break;
             default: if (wrapped) lfoHold = rng.bipolar(); lfoVal += 0.2f * (lfoHold - lfoVal); break;
         }
-        // swarm layout, only when something that shapes it moved
-        const float key[6] = { sm[pCount], sm[pShape], sm[pFocus], sm[pWidth], sm[pLow], sm[pHigh] };
-        bool dirty = false;
-        for (int i = 0; i < 6; ++i) if (std::fabs(key[i] - layoutKey[i]) > 0.0002f) dirty = true;
-        if (dirty) {
-            for (int i = 0; i < 6; ++i) layoutKey[i] = key[i];
-            tab.layout((int) key[0], (int) key[1], key[2], key[3], key[4], key[5]);
-        }
         const float det = std::max(0.0f, std::min(1.0f, sm[pDetune] + lfoVal * sm[pLfoDetune] * 0.35f));
         dScale = detuneScale(det);
-        int count = 0;
-        for (int i = 0; i < kMaxVoices; ++i) if (voices[i].active) count += tab.total;
-        sounding.store(count, std::memory_order_relaxed);
     }
 
-    void renderChunk(float* outL, float* outR, int ns)
+    void checkLayout()
     {
-        for (int i = 0; i < ns; ++i) { outL[i] = 0; outR[i] = 0; }
-        for (int i = 0; i < kMaxVoices; ++i) if (voices[i].active) renderVoice(voices[i], outL, outR, ns);
+        const bool eco = target[pEco] > 0.5f;
+        const float key[6] = { (float) effectiveCount((int) sm[pCount], eco), sm[pShape], sm[pFocus], sm[pWidth], sm[pLow], sm[pHigh] };
+        bool dirty = false;
+        for (int i = 0; i < 6; ++i) if (std::fabs(key[i] - layoutKey[i]) > 0.0002f) dirty = true;
+        if (!dirty) return;
+        for (int i = 0; i < 6; ++i) layoutKey[i] = key[i];
+        tab.layout((int) key[0], (int) key[1], key[2], key[3], key[4], key[5]);
+    }
 
-        static const float beats[6] = { 0.25f, 0.5f, 0.75f, 1.0f, 1.5f, 2.0f };
-        const float dSec = beats[std::max(0, std::min(5, (int) sm[pDlyTime]))] * 60.0f / std::max(40.0f, bpm);
-        const float vol = std::pow(10.0f, sm[pVolume] / 20.0f);
-        const bool dOn = sm[pDlyMix] > 0.0005f, rOn = sm[pRevMix] > 0.0005f, hOn = sm[pHyper] > 0.0005f, cOn = sm[pComp] > 0.0005f;
-        for (int i = 0; i < ns; ++i) {
-            float l = outL[i], r = outR[i];
-            if (hOn) hyper.process(l, r, sm[pHyper], sm[pHyperDet]);
-            if (cOn) comp.process(l, r, sm[pComp]);
-            if (dOn) delay.process(l, r, dSec, sm[pDlyFb], sm[pDlyMix]);
-            if (rOn) reverb.process(l, r, sm[pRevSize], sm[pRevDamp], sm[pRevMix]);
-            outL[i] = softLimit(l * vol);
-            outR[i] = softLimit(r * vol);
+    void renderVoiceSegment(Voice& v, int index)
+    {
+        float* l = vbuf.data() + (size_t) (index * 2 * kSeg);
+        float* r = l + kSeg;
+        for (int c = 0; c < nChunks; ++c) {
+            if (v.active) renderVoice(v, globals[c], l + chunkPos[c], r + chunkPos[c], chunkLen[c]);
+            else for (int i = 0; i < chunkLen[c]; ++i) { l[chunkPos[c] + i] = 0; r[chunkPos[c] + i] = 0; }
         }
     }
 
-    void renderVoice(Voice& v, float* outL, float* outR, int ns)
+    void runJobs()
     {
+        for (;;) {
+            const int i = nextJob.fetch_add(1);
+            if (i >= jobCount.load()) break;
+            renderVoiceSegment(voices[jobVoice[i]], jobVoice[i]);
+            remaining.fetch_sub(1);
+        }
+    }
+
+    void workerLoop(int id)
+    {
+        flushDenormals();
+        uint64_t seen = 0;
+        for (;;) {
+            {
+                std::unique_lock<std::mutex> lk(poolMutex);
+                poolCv.wait(lk, [&] { return quit || generation != seen; });
+                if (quit) return;
+                seen = generation;
+            }
+            if (id < activeWorkers.load()) runJobs();
+        }
+    }
+
+    void renderSegment(float* outL, float* outR, int n)
+    {
+        checkLayout();
+        nChunks = 0;
+        int pos = 0;
+        while (pos < n) {
+            if (tickPos == 0) controlTick();
+            const int ns = std::min(n - pos, kTick - tickPos);
+            chunkPos[nChunks] = pos; chunkLen[nChunks] = ns;
+            Globals& g = globals[nChunks];
+            std::memcpy(g.sm, sm, sizeof(sm));
+            g.lfo = lfoVal; g.dScale = dScale;
+            ++nChunks;
+            tickPos = (tickPos + ns) % kTick;
+            pos += ns;
+        }
+
+        int jobs = 0;
+        for (int i = 0; i < kMaxVoices; ++i) if (voices[i].active) jobVoice[jobs++] = i;
+        sounding.store(jobs * tab.total, std::memory_order_relaxed);
+
+        const int cores = std::max(1, std::min(8, (int) target[pThreads]));
+        const int helpers = std::min({ cores - 1, (int) workers.size(), jobs - 1 });
+        if (helpers > 0 && jobs * tab.total >= 1024) {
+            // publish order matters: data first, the job index last
+            nextJob.store(1 << 20);
+            jobCount.store(jobs);
+            remaining.store(jobs);
+            activeWorkers.store(helpers);
+            nextJob.store(0);
+            { std::lock_guard<std::mutex> lk(poolMutex); ++generation; }
+            poolCv.notify_all();
+            runJobs();
+            while (remaining.load() > 0) std::this_thread::yield();
+            nextJob.store(1 << 20);
+        } else {
+            for (int j = 0; j < jobs; ++j) renderVoiceSegment(voices[jobVoice[j]], jobVoice[j]);
+        }
+
+        for (int i = 0; i < n; ++i) { outL[i] = 0; outR[i] = 0; }
+        for (int j = 0; j < jobs; ++j) {
+            const float* l = vbuf.data() + (size_t) (jobVoice[j] * 2 * kSeg);
+            const float* r = l + kSeg;
+            for (int i = 0; i < n; ++i) { outL[i] += l[i]; outR[i] += r[i]; }
+        }
+
+        static const float beats[6] = { 0.25f, 0.5f, 0.75f, 1.0f, 1.5f, 2.0f };
+        for (int c = 0; c < nChunks; ++c) {
+            const float* p = globals[c].sm;
+            const float dSec = beats[std::max(0, std::min(5, (int) p[pDlyTime]))] * 60.0f / std::max(40.0f, bpm);
+            const float vol = std::pow(10.0f, p[pVolume] / 20.0f);
+            const bool dOn = p[pDlyMix] > 0.0005f, rOn = p[pRevMix] > 0.0005f, hOn = p[pHyper] > 0.0005f, cOn = p[pComp] > 0.0005f;
+            for (int i = chunkPos[c]; i < chunkPos[c] + chunkLen[c]; ++i) {
+                float l = outL[i], r = outR[i];
+                if (hOn) hyper.process(l, r, p[pHyper], p[pHyperDet]);
+                if (cOn) comp.process(l, r, p[pComp]);
+                if (dOn) delay.process(l, r, dSec, p[pDlyFb], p[pDlyMix]);
+                if (rOn) reverb.process(l, r, p[pRevSize], p[pRevDamp], p[pRevMix]);
+                outL[i] = softLimit(l * vol);
+                outR[i] = softLimit(r * vol);
+            }
+        }
+    }
+
+    void renderVoice(Voice& v, const Globals& g, float* outL, float* outR, int ns)
+    {
+        const float* sm = g.sm;
+        const float lfoVal = g.lfo, dScale = g.dScale;
+        const bool twoPass = sm[pEco] < 0.5f;
         const float step = (float) ns;
         // pitch
         const float glide = sm[pGlide];
@@ -281,11 +410,11 @@ private:
         const int t1 = (int) sm[pF1Type], t2 = (int) sm[pF2Type];
         if (t1 != fOff) {
             const float o = keyOct * sm[pF1Key] + fe * sm[pF1Env] * 8.0f + lfoVal * sm[pF1Lfo] * 4.0f + common;
-            v.f1.set(t1, sm[pF1Cut] * std::pow(2.0f, o), sm[pF1Res], sm[pF1Drive], sm[pF1Morph]);
+            v.f1.set(t1, sm[pF1Cut] * std::pow(2.0f, o), sm[pF1Res], sm[pF1Drive], sm[pF1Morph], twoPass);
         }
         if (t2 != fOff) {
             const float o = keyOct * sm[pF2Key] + fe * sm[pF2Env] * 8.0f + lfoVal * sm[pF2Lfo] * 4.0f + common;
-            v.f2.set(t2, sm[pF2Cut] * std::pow(2.0f, o), sm[pF2Res], sm[pF2Drive], sm[pF2Morph]);
+            v.f2.set(t2, sm[pF2Cut] * std::pow(2.0f, o), sm[pF2Res], sm[pF2Drive], sm[pF2Morph], twoPass);
         }
         const float route = (t1 != fOff && t2 != fOff) ? sm[pRoute] : 0.0f;
         const float velGain = (1.0f - sm[pVelAmp] + sm[pVelAmp] * v.vel) * 0.42f;
@@ -301,8 +430,8 @@ private:
                 yr = zr + route * yr;
             }
             const float e = v.amp.tick(aA, aD, aS, aR, sr, 1.0f) * velGain;
-            outL[i] += yl * e;
-            outR[i] += yr * e;
+            outL[i] = yl * e;
+            outR[i] = yr * e;
         }
         if (v.amp.idle()) { v.active = false; v.held = false; }
     }

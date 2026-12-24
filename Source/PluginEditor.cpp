@@ -212,25 +212,26 @@ void HengeView::paint(juce::Graphics& g)
         juce::Graphics::ScopedSaveState save(g);
         g.reduceClipRegion(0, 0, getWidth(), (int) ground);
         const float hub = R * 0.56f;
-        const float spin = (float) time * 0.12f;
+        const float spin = (float) time * 0.04f;
+        float level = 0;
+        if (ed.sounding > 0) { for (int i = 0; i < SawhengeProcessor::kScope; i += 4) level += ed.scope[i] * ed.scope[i]; level = std::sqrt(level / (float) (SawhengeProcessor::kScope / 4)); }
+        const float swell = 0.9f + juce::jmin(0.25f, level * 0.9f);
         auto ring = [&](int start, int count, float r0, float span, float alpha, juce::Colour col, float layerSpin) {
             if (count <= 0) return;
             juce::Path teeth;
-            const float shear = cents * 0.022f;
-            for (int j = 0; j < count; ++j) {
+            const float shear = cents * 0.006f;
+            const int stride = juce::jmax(1, count / 384); // enough teeth to read as a blade
+            for (int j = 0; j < count; j += stride) {
                 const int i = start + j;
                 const float wgt = juce::jmin(1.0f, tab.gL[i] + tab.gR[i] > 0 ? tab.weight[i] : 0.0f);
-                float a = juce::MathConstants<float>::twoPi * ((float) j / (float) count) + spin * layerSpin + (float) time * tab.pos[i] * shear;
-                const float turn = a / juce::MathConstants<float>::twoPi;
-                const int si = (int) ((turn - std::floor(turn)) * (float) (SawhengeProcessor::kScope - 1));
-                const float live = ed.sounding > 0 ? std::abs(ed.scope[si]) : 0.0f;
-                const float len = span * (0.25f + 0.75f * wgt) * (0.7f + juce::jmin(1.4f, live * 3.0f));
+                const float a = juce::MathConstants<float>::twoPi * ((float) j / (float) count) + spin * layerSpin + (float) time * tab.pos[i] * shear;
+                const float len = span * (0.25f + 0.75f * wgt) * swell;
                 const float ca = std::cos(a), sa = std::sin(a);
                 teeth.startNewSubPath(cx + ca * r0, cy + sa * r0);
                 teeth.lineTo(cx + ca * (r0 + len), cy + sa * (r0 + len));
             }
             g.setColour(col.withAlpha(alpha));
-            g.strokePath(teeth, juce::PathStrokeType(count > 400 ? 0.7f : (count > 60 ? 1.0f : 1.6f)));
+            g.strokePath(teeth, juce::PathStrokeType(count > 200 ? 1.0f : (count > 60 ? 1.2f : 1.6f)));
         };
         const float density = tab.nMain > 500 ? 0.55f : (tab.nMain > 100 ? 0.75f : 1.0f);
         ring(0, tab.nMain, hub + 2.0f, R * 0.40f, density, t.accent, 1.0f);
@@ -455,7 +456,7 @@ void SawhengeEditor::build()
     y = top;
     column(880, 216, y, "Pitch and play", { pOct, pSemi, pFine, pGlide, pMode, pVoices, pBend });
     column(880, 216, y, "Space", { pDlyMix, pDlyTime, pDlyFb, pRevMix, pRevSize, pRevDamp });
-    column(880, 216, y, "Out", { pVolume });
+    column(880, 216, y, "Out", { pVolume, pEco, pThreads });
 }
 
 void SawhengeEditor::resized()
@@ -601,7 +602,7 @@ void SawhengeEditor::loadPatchFile()
 
 void SawhengeEditor::timerCallback()
 {
-    const float key[6] = { proc.value(pCount), proc.value(pShape), proc.value(pFocus), proc.value(pWidth), proc.value(pLow), proc.value(pHigh) };
+    const float key[6] = { (float) effectiveCount(juce::roundToInt(proc.value(pCount)), proc.value(pEco) > 0.5f), proc.value(pShape), proc.value(pFocus), proc.value(pWidth), proc.value(pLow), proc.value(pHigh) };
     bool dirty = false;
     for (int i = 0; i < 6; ++i) if (std::abs(key[i] - layoutKey[i]) > 1e-4f) dirty = true;
     if (dirty) {
@@ -613,12 +614,15 @@ void SawhengeEditor::timerCallback()
     if (s != sounding) { sounding = s; content.repaint(0, 160, 232, 92); }
     static float lastDetune = -1;
     const float det = proc.value(pDetune);
-    if (sounding > 0) {
-        henge.time += 1.0 / 30.0;
+    static int frame = 0;
+    ++frame;
+    if (sounding > 0 && frame % 3 == 0) { // the blade moves at 10 frames a second
+        henge.time += 0.1;
         const int w = proc.scopeWrite.load(std::memory_order_relaxed);
         for (int i = 0; i < SawhengeProcessor::kScope; ++i) scope[i] = proc.scope[(w + i) & (SawhengeProcessor::kScope - 1)];
         henge.repaint();
-    } else if (dirty || std::abs(det - lastDetune) > 1e-4f) henge.repaint();
+    } else if (sounding == 0 && (dirty || std::abs(det - lastDetune) > 1e-4f)) henge.repaint();
+    else if (dirty) henge.repaint();
     lastDetune = det;
     if (patchButton.getButtonText() != proc.patchName) patchButton.setButtonText(proc.patchName);
     curve1.refresh();

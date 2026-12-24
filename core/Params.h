@@ -18,6 +18,7 @@ enum P : int {
     pDlyMix, pDlyTime, pDlyFb, pRevMix, pRevSize, pRevDamp,
     pHyper, pHyperDet, pComp,
     pVolume,
+    pEco, pThreads,
     kNumParams
 };
 
@@ -107,9 +108,14 @@ inline const ParamDef& def(int p)
         { "comp",    "Compress",    0, 1, 0,       1, kFloat, "%", nullptr },
 
         { "volume",  "Volume",    -24, 12, 0,      1, kFloat, "dB", nullptr },
+        { "eco",     "Quality",     0, 1, 0,       1, kChoice, "", "Full|Eco" },
+        { "threads", "CPU cores",   1, 8, 4,       1, kInt,   "", nullptr },
     };
     return d[p];
 }
+
+// Machine settings, not part of a sound: patches leave these alone.
+inline bool isMachineParam(int p) { return p == pEco || p == pThreads; }
 
 inline void setDefaults(float* v) { for (int i = 0; i < kNumParams; ++i) v[i] = def(i).def; }
 

@@ -35,6 +35,16 @@ The Dune figure is Synapse Audio's own. I have not found a product that advertis
 which is not the same as proof that none exists. At 16 voices Sawhenge can run 32,768 saws, but that
 is a CPU question: run `./build.sh` and read the timing table before leaning on it.
 
+## CPU
+
+| Control | What it does |
+| --- | --- |
+| CPU cores | 1 to 8, default 4. Each sounding note is rendered on its own core when the load is worth splitting. The audio is bit-identical whatever you set |
+| Quality | Full, or Eco. Eco halves the stack above 16 saws and runs the filters once per sample instead of twice |
+
+Both are machine settings: changing patch does not touch them. `./build.sh` prints a timing table for one core,
+four cores and four cores with Eco. Threading helps chords, not a single held note, because a note is one job.
+
 ## The saw
 
 | Control | What it does |
@@ -87,13 +97,13 @@ Order is Hyper, Compress, Delay, Reverb, then a soft limiter.
 ## The picture
 
 One tooth per saw. Teeth move around the blade at their own detune rate, so with Detune at 0 the blade is
-rigid and it shears as you open it up. The grey rings are the two octave stacks. Tooth length follows the
-live output. Under the ground line is the same stack laid out on a cents rule.
+rigid and it shears slowly as you open it up. The grey rings are the two octave stacks. The whole blade
+swells gently with the output level. It moves at 10 frames a second and draws at most a few hundred teeth. Under the ground line is the same stack laid out on a cents rule.
 
 ## Tests
 
 ```
-c++ -O3 -std=c++17 -I core tests/core_tests.cpp -o /tmp/t && /tmp/t
+c++ -O3 -std=c++17 -pthread -I core tests/core_tests.cpp -o /tmp/t && /tmp/t
 ```
 
 Checks the saw shape, that loudness holds from 1 to 1,024 saws, 600 random filter settings for stability,

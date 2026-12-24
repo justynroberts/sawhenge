@@ -10,6 +10,7 @@
 #include <cstdio>
 #include <cstring>
 #include <string>
+#include <thread>
 
 using namespace sawhenge;
 
@@ -20,6 +21,7 @@ static void applyPatch(Engine& e, int idx, bool trim = true)
 {
     setDefaults(e.target);
     for (auto& kv : factoryPatches()[(size_t) idx].v) e.target[kv.first] = kv.second;
+    e.target[pThreads] = 1;
     if (trim) e.target[pVolume] += patchTrimDb(idx);
 }
 
@@ -99,19 +101,29 @@ int main(int argc, char** argv)
     if (mode == "--bench") {
         struct Case { int count; float low, high; int voices; };
         const Case cases[] = { { 7, 0, 0, 8 }, { 128, 0, 0, 8 }, { 1024, 0, 0, 4 }, { 1024, 1, 1, 1 }, { 1024, 1, 1, 4 }, { 1024, 1, 1, 8 }, { 1024, 1, 1, 16 } };
+        std::printf("this machine reports %u hardware threads\n", std::thread::hardware_concurrency());
+        std::printf("%-34s %10s %10s %10s\n", "load, as % of one core's time", "1 core", "4 cores", "4 + Eco");
         for (auto& c : cases) {
-            auto e = std::make_unique<Engine>();
-            e->target[pCount] = (float) c.count; e->target[pLow] = c.low; e->target[pHigh] = c.high; e->target[pVoices] = 16;
-            e->target[pF2Type] = fState; e->target[pDlyMix] = 0.3f;
-            e->prepare(48000);
-            for (int i = 0; i < c.voices; ++i) e->noteOn(48 + i * 2, 0.8f);
-            run(*e, 4800);
-            const auto t0 = std::chrono::steady_clock::now();
-            run(*e, 48000 * 2);
-            const double sec = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
-            std::printf("%5d saws/note x %2d voices = %6d saws: %5.1f%% of one core\n", e->table().total, c.voices,
-                        e->table().total * c.voices, 100.0 * sec / 2.0);
+            double res[3];
+            int total = 0;
+            for (int m = 0; m < 3; ++m) {
+                auto e = std::make_unique<Engine>();
+                e->target[pCount] = (float) c.count; e->target[pLow] = c.low; e->target[pHigh] = c.high; e->target[pVoices] = 16;
+                e->target[pF2Type] = fState; e->target[pDlyMix] = 0.3f;
+                e->target[pThreads] = m == 0 ? 1.0f : 4.0f; e->target[pEco] = m == 2 ? 1.0f : 0.0f;
+                e->prepare(48000);
+                for (int i = 0; i < c.voices; ++i) e->noteOn(48 + i * 2, 0.8f);
+                run(*e, 4800);
+                const auto t0 = std::chrono::steady_clock::now();
+                run(*e, 48000 * 2);
+                res[m] = 100.0 * std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() / 2.0;
+                if (m == 0) total = e->table().total;
+            }
+            char label[64];
+            std::snprintf(label, sizeof(label), "%4d saws x %2d voices = %5d", total, c.voices, total * c.voices);
+            std::printf("%-34s %9.1f%% %9.1f%% %9.1f%%\n", label, res[0], res[1], res[2]);
         }
+        std::printf("the columns are wall-clock time, so the 4 core figure is how long the audio thread waits\n");
         return 0;
     }
 
@@ -258,6 +270,30 @@ int main(int argc, char** argv)
         e->noteOn(50, 0.8f); e->noteOn(55, 0.8f); e->noteOn(59, 0.8f);
         run(*e, 256);
         CHECK(e->sounding.load() == 10, "legato used %d saws, expected 10", e->sounding.load());
+    }
+
+    // ---- 7. threads change nothing: 4 cores gives bit-identical audio to 1; Eco halves the stack
+    {
+        std::vector<float> a[2], b[2];
+        for (int m = 0; m < 2; ++m) {
+            auto e = std::make_unique<Engine>();
+            applyPatch(*e, findPatch("Wall Of Saws"));
+            e->target[pThreads] = m == 0 ? 1.0f : 4.0f;
+            e->prepare(48000);
+            const int ch[5] = { 45, 52, 57, 60, 64 };
+            chord(*e, ch, 5);
+            run(*e, 48000, &a[m], &b[m]);
+            if (m == 1) std::printf("threads: %d workers available\n", e->workerCount());
+        }
+        bool same = a[0].size() == a[1].size();
+        for (size_t i = 0; same && i < a[0].size(); ++i) if (a[0][i] != a[1][i] || b[0][i] != b[1][i]) same = false;
+        CHECK(same, "threaded render differs from single-threaded");
+        auto e = std::make_unique<Engine>();
+        e->target[pCount] = 1024; e->target[pLow] = 1; e->target[pHigh] = 1; e->target[pEco] = 1; e->prepare(48000);
+        e->noteOn(57, 1.0f);
+        const Stats s = run(*e, 48000);
+        CHECK(e->table().total == 1024, "Eco stack is %d saws, expected 1024", e->table().total);
+        CHECK(s.finite && s.rms > 0.01, "Eco render rms %.4f", s.rms);
     }
 
     std::printf(fails ? "%d FAILED\n" : "all core tests passed\n", fails);
