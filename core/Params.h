@@ -1,9 +1,9 @@
-// Colossaw parameter table. JUCE-free: the plugin layer and the tests both read this.
+// Sawhenge parameter table. JUCE-free: the plugin layer and the tests both read this.
 #pragma once
 #include <cmath>
 #include <cstdint>
 
-namespace colossaw {
+namespace sawhenge {
 
 enum P : int {
     pCount, pDetune, pShape, pFocus, pWidth, pPhase, pDrift, pAir,
@@ -108,4 +108,4 @@ inline const ParamDef& def(int p)
 
 inline void setDefaults(float* v) { for (int i = 0; i < kNumParams; ++i) v[i] = def(i).def; }
 
-} // namespace colossaw
+} // namespace sawhenge

@@ -1,11 +1,11 @@
-// Colossaw DSP blocks: saw swarm, filter models, envelope, delay, reverb. JUCE-free.
+// Sawhenge DSP blocks: saw swarm, filter models, envelope, delay, reverb. JUCE-free.
 #pragma once
 #include "Params.h"
 #include <algorithm>
 #include <cstring>
 #include <vector>
 
-namespace colossaw {
+namespace sawhenge {
 
 constexpr float kPi = 3.14159265358979f;
 constexpr int kMaxMain = 1024;
@@ -517,4 +517,4 @@ struct Reverb {
     }
 };
 
-} // namespace colossaw
+} // namespace sawhenge

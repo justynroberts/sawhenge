@@ -1,10 +1,10 @@
-// Colossaw engine: voices, modulation, effects. JUCE-free.
+// Sawhenge engine: voices, modulation, effects. JUCE-free.
 #pragma once
 #include "Dsp.h"
 #include <atomic>
 #include <memory>
 
-namespace colossaw {
+namespace sawhenge {
 
 constexpr int kMaxVoices = 16;
 constexpr int kTick = 16; // control rate in samples
@@ -301,4 +301,4 @@ private:
     }
 };
 
-} // namespace colossaw
+} // namespace sawhenge

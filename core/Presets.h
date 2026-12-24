@@ -1,11 +1,11 @@
-// Colossaw factory patches. Anything a patch does not mention stays at its default (Params.h).
+// Sawhenge factory patches. Anything a patch does not mention stays at its default (Params.h).
 // After editing, run tools/calibrate.sh to regenerate PresetTrim.h so the patches stay level-matched.
 #pragma once
 #include "Params.h"
 #include <utility>
 #include <vector>
 
-namespace colossaw {
+namespace sawhenge {
 
 struct Patch {
     const char* name;
@@ -22,7 +22,7 @@ inline const std::vector<Patch>& factoryPatches()
         { "Colossus", "Leads", { { pCount, 1024 }, { pHigh, 0.5f }, { pLow, 0.25f }, { pDetune, 0.36f }, { pFocus, 0.3f },
             { pF1Cut, 5200 }, { pF1Res, 0.18f }, { pF1Env, 0.25f }, { pF1Key, 0.5f }, { pFltD, 0.9f }, { pFltS, 0.45f },
             { pAmpR, 0.5f }, { pRevMix, 0.3f }, { pRevSize, 0.7f }, { pDlyMix, 0.22f } } },
-        { "Cathedral Lead", "Leads", { { pCount, 512 }, { pHigh, 0.7f }, { pDetune, 0.4f }, { pShape, 2 }, { pF1Cut, 7000 },
+        { "Solstice Lead", "Leads", { { pCount, 512 }, { pHigh, 0.7f }, { pDetune, 0.4f }, { pShape, 2 }, { pF1Cut, 7000 },
             { pF1Res, 0.1f }, { pF1Key, 0.6f }, { pAmpA, 0.02f }, { pAmpR, 0.9f }, { pRevMix, 0.5f }, { pRevSize, 0.85f },
             { pDlyMix, 0.25f }, { pDlyTime, 4 } } },
         { "Anjuna Air", "Leads", { { pCount, 96 }, { pHigh, 0.35f }, { pDetune, 0.3f }, { pAir, 0.8f }, { pF1Type, fState },
@@ -66,17 +66,17 @@ inline const std::vector<Patch>& factoryPatches()
         { "Slow Tide", "Pads", { { pCount, 300 }, { pLow, 0.5f }, { pDetune, 0.38f }, { pF1Type, fState }, { pF1Cut, 900 },
             { pF1Res, 0.4f }, { pF1Lfo, 0.4f }, { pLfoRate, 0.07f }, { pLfoShape, 1 }, { pAmpA, 1.8f }, { pAmpS, 1.0f },
             { pAmpR, 3.0f }, { pRevMix, 0.45f }, { pRevSize, 0.85f }, { pDlyMix, 0.2f }, { pDlyTime, 4 } } },
-        { "Choir Of Blades", "Pads", { { pCount, 400 }, { pHigh, 0.4f }, { pDetune, 0.45f }, { pShape, 2 }, { pF1Type, fVowel },
+        { "Druid Choir", "Pads", { { pCount, 400 }, { pHigh, 0.4f }, { pDetune, 0.45f }, { pShape, 2 }, { pF1Type, fVowel },
             { pF1Cut, 1000 }, { pF1Res, 0.35f }, { pF1Morph, 0.0f }, { pF2Type, fVowel }, { pF2Cut, 1250 }, { pF2Res, 0.35f },
             { pF2Morph, 0.75f }, { pRoute, 1.0f }, { pAmpA, 0.9f }, { pAmpS, 1.0f }, { pAmpR, 2.2f }, { pRevMix, 0.55f },
             { pRevSize, 0.9f } } },
-        { "Aurora", "Pads", { { pCount, 700 }, { pHigh, 0.9f }, { pDetune, 0.3f }, { pLfoDetune, 0.6f }, { pLfoRate, 0.05f },
+        { "Salisbury Dawn", "Pads", { { pCount, 700 }, { pHigh, 0.9f }, { pDetune, 0.3f }, { pLfoDetune, 0.6f }, { pLfoRate, 0.05f },
             { pAir, 1.0f }, { pF1Type, fState }, { pF1Cut, 1400 }, { pF1Morph, 0.5f }, { pF1Res, 0.2f }, { pF1Key, 0.8f },
             { pAmpA, 2.5f }, { pAmpS, 1.0f }, { pAmpR, 4.0f }, { pRevMix, 0.6f }, { pRevSize, 0.95f }, { pRevDamp, 0.2f } } },
         { "Notch Drift", "Pads", { { pCount, 160 }, { pLow, 0.6f }, { pDetune, 0.34f }, { pF1Type, fState }, { pF1Cut, 1100 },
             { pF1Morph, 1.0f }, { pF1Res, 0.55f }, { pF1Lfo, 0.5f }, { pLfoRate, 0.11f }, { pAmpA, 0.6f }, { pAmpS, 1.0f },
             { pAmpR, 1.8f }, { pRevMix, 0.4f } } },
-        { "Comb Halo", "Pads", { { pCount, 512 }, { pDetune, 0.42f }, { pShape, 2 }, { pF1Type, fComb }, { pF1Cut, 330 },
+        { "Heel Stone", "Pads", { { pCount, 512 }, { pDetune, 0.42f }, { pShape, 2 }, { pF1Type, fComb }, { pF1Cut, 330 },
             { pF1Res, 0.6f }, { pF1Morph, 0.5f }, { pF1Key, 1.0f }, { pF1Lfo, 0.04f }, { pLfoRate, 0.2f }, { pF2Type, fLadder },
             { pF2Cut, 4000 }, { pAmpA, 0.8f }, { pAmpS, 1.0f }, { pAmpR, 2.0f }, { pRevMix, 0.5f }, { pRevSize, 0.8f } } },
 
@@ -100,7 +100,7 @@ inline const std::vector<Patch>& factoryPatches()
             { pF1Cut, 8000 }, { pF1Res, 0.05f }, { pAmpR, 0.4f }, { pRevMix, 0.25f } } },
         { "Hyper Nine", "Chords", { { pCount, 9 }, { pDetune, 0.38f }, { pSub, 0.3f }, { pF1Cut, 7000 }, { pF1Env, 0.15f },
             { pAmpR, 0.45f }, { pRevMix, 0.25f }, { pDlyMix, 0.15f } } },
-        { "Big Room Chord", "Chords", { { pCount, 640 }, { pLow, 0.5f }, { pHigh, 0.4f }, { pDetune, 0.33f }, { pF1Cut, 4200 },
+        { "Trilithon Chord", "Chords", { { pCount, 640 }, { pLow, 0.5f }, { pHigh, 0.4f }, { pDetune, 0.33f }, { pF1Cut, 4200 },
             { pF1Res, 0.12f }, { pF1Env, 0.2f }, { pFltD, 1.2f }, { pAmpA, 0.01f }, { pAmpR, 0.7f }, { pRevMix, 0.4f },
             { pRevSize, 0.75f } } },
         { "Soft Polysynth", "Chords", { { pCount, 16 }, { pDetune, 0.2f }, { pF1Cut, 1400 }, { pF1Res, 0.2f }, { pF1Env, 0.25f },
@@ -125,4 +125,4 @@ inline const std::vector<Patch>& factoryPatches()
     return p;
 }
 
-} // namespace colossaw
+} // namespace sawhenge
