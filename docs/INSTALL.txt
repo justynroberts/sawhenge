@@ -1,0 +1,13 @@
+Sawhenge for macOS (Apple silicon and Intel, macOS 11 or later)
+
+1. Copy Sawhenge.vst3      to  ~/Library/Audio/Plug-Ins/VST3/
+2. Copy Sawhenge.component to  ~/Library/Audio/Plug-Ins/Components/
+3. Sawhenge.app runs on its own and can live anywhere.
+
+These builds are not signed or notarised by Apple, so macOS quarantines them after download.
+Clear that once in Terminal, after copying:
+
+  xattr -dr com.apple.quarantine ~/Library/Audio/Plug-Ins/VST3/Sawhenge.vst3
+  xattr -dr com.apple.quarantine ~/Library/Audio/Plug-Ins/Components/Sawhenge.component
+
+Then rescan plugins in your DAW.

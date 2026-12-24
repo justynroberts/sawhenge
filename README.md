@@ -11,6 +11,13 @@ A Fintonlabs plugin. macOS, VST3 and AU, plus a standalone app. Built with JUCE 
 
 `docs/sawhenge-demo.wav` is rendered straight from the engine.
 
+## Download
+
+Every push to `main` is built on a Mac by GitHub Actions. Open the latest run under the Actions tab and
+download `Sawhenge-macOS`: a universal VST3, AU and standalone app, with install notes. Tagging a commit
+`v0.3.0` style attaches the same zip to a GitHub Release. The builds are unsigned, so see `INSTALL.txt`
+in the zip for the one Terminal line macOS needs.
+
 ## Build
 
 ```
