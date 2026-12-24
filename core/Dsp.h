@@ -365,6 +365,7 @@ struct Filter {
                 const int n = (int) c.buf.size();
                 float rp = (float) c.w - combDelay;
                 if (rp < 0) rp += (float) n;
+                if (rp >= (float) n) rp -= (float) n; // a tiny negative rounds up to exactly n
                 const int i0 = (int) rp;
                 const float fr = rp - (float) i0;
                 const float d = c.buf[(size_t) i0] * (1.0f - fr) + c.buf[(size_t) ((i0 + 1) % n)] * fr;
@@ -424,6 +425,7 @@ struct PingDelay {
         const int n = (int) b.size();
         float rp = (float) w - d;
         if (rp < 0) rp += (float) n;
+        if (rp >= (float) n) rp -= (float) n; // a tiny negative rounds up to exactly n
         const int i0 = (int) rp;
         const float f = rp - (float) i0;
         return b[(size_t) i0] * (1 - f) + b[(size_t) ((i0 + 1) % n)] * f;
@@ -458,6 +460,7 @@ struct Hyper {
         const int n = (int) b.size();
         float rp = (float) w - d;
         if (rp < 0) rp += (float) n;
+        if (rp >= (float) n) rp -= (float) n; // a tiny negative rounds up to exactly n
         const int i0 = (int) rp;
         const float f = rp - (float) i0;
         return b[(size_t) i0] * (1 - f) + b[(size_t) ((i0 + 1) % n)] * f;
@@ -566,6 +569,7 @@ struct Reverb {
             const float d = dly[i];
             float rp = (float) lw[i] - d;
             if (rp < 0) rp += (float) n;
+            if (rp >= (float) n) rp -= (float) n; // a tiny negative rounds up to exactly n
             const int i0 = (int) rp;
             const float f = rp - (float) i0;
             const float v = line[i][(size_t) i0] * (1 - f) + line[i][(size_t) ((i0 + 1) % n)] * f;
