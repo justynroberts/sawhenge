@@ -159,10 +159,11 @@ int main(int argc, char** argv)
 
     // ---- 1. saw kernel: one band-limited saw matches the ideal shape away from the step
     {
-        alignas(16) float ph[8] = {}, inc[8], inv[8], gl[8] = { 1, 0, 0, 0, 0, 0, 0, 0 }, gr[8] = { 1, 0, 0, 0, 0, 0, 0, 0 };
-        for (int i = 0; i < 8; ++i) { inc[i] = 0.01f; inv[i] = 100.0f; }
+        alignas(16) uint32_t ph[8], inc[8];
+        alignas(16) float edge[8], gl[8] = { 1, 0, 0, 0, 0, 0, 0, 0 }, gr[8] = { 1, 0, 0, 0, 0, 0, 0, 0 };
+        for (int i = 0; i < 8; ++i) { ph[i] = phaseFromUnit(0); inc[i] = 42949673u; edge[i] = 50.0f; }
         float l[400], r[400]; double p = 0, maxErr = 0, sum = 0;
-        for (int n = 0; n < 400; n += 16) renderSaws(ph, inc, inv, gl, gr, 4, l + n, r + n, 16);
+        for (int n = 0; n < 400; n += 16) renderSaws(ph, inc, edge, gl, gr, 4, l + n, r + n, 16);
         for (int n = 0; n < 400; ++n) {
             p += 0.01; if (p >= 1) p -= 1;
             sum += l[n];
@@ -294,6 +295,20 @@ int main(int argc, char** argv)
         const Stats s = run(*e, 48000);
         CHECK(e->table().total == 1024, "Eco stack is %d saws, expected 1024", e->table().total);
         CHECK(s.finite && s.rms > 0.01, "Eco render rms %.4f", s.rms);
+    }
+
+    { // hosts may drop the sample rate without a reset: shorter buffers must not keep the old write positions
+        Reverb r; r.prepare(96000);
+        for (int i = 0; i < 15000; ++i) { float a = 0.1f, b = 0.1f; r.process(a, b, 0.5f, 0.5f, 0.5f); }
+        r.prepare(44100);
+        bool inside = r.prew < (int) r.pre[0].size();
+        for (int i = 0; i < Reverb::N; ++i) inside = inside && r.lw[i] < (int) r.line[i].size();
+        for (int i = 0; i < 4; ++i) inside = inside && r.apw[i] < (int) r.ap[i].size();
+        PingDelay d; d.prepare(192000);
+        for (int i = 0; i < 20000; ++i) { float a = 0.1f, b = 0.1f; d.process(a, b, 3.0f, 0.5f, 0.5f); }
+        d.prepare(44100);
+        CHECK(d.cur < (float) d.bl.size(), "delay reads outside its buffer after the sample rate drops");
+        CHECK(inside, "reverb writes outside its buffers after the sample rate drops");
     }
 
     std::printf(fails ? "%d FAILED\n" : "all core tests passed\n", fails);

@@ -114,73 +114,101 @@ inline float detuneScale(float detune) // detune 0..1 -> fractional frequency of
 }
 
 // ------------------------------------------------------------------ saw kernel
-// Band-limited (polyBLEP) saws, branch-free so four run per instruction.
+// Band-limited (polyBLEP) saws. The phase is a 32-bit integer read as a signed value, so it is the saw
+// itself and wraps for free. edge is half of 1 / increment: it scales the distance to the step.
+inline uint32_t phaseFromUnit(float p) { return (uint32_t) ((double) p * 4294967296.0) + 0x80000000u; }
+
 #if defined(__GNUC__) || defined(__clang__)
 typedef float v4f __attribute__((vector_size(16), may_alias, aligned(4)));
+typedef int32_t v4i __attribute__((vector_size(16), may_alias, aligned(4)));
+typedef uint32_t v4u __attribute__((vector_size(16), may_alias, aligned(4)));
+inline v4f splat(float x) { return v4f { x, x, x, x }; }
 
-inline void renderSaws(float* phase, const float* inc, const float* invInc, const float* gL, const float* gR,
+// 4 * W saws stay in registers for the whole control tick, so memory is only touched at its ends.
+template <int W>
+inline void renderSawGroup(uint32_t* phase, const uint32_t* inc, const float* edge, const float* gL, const float* gR,
+                           v4f* aL, v4f* aR, int ns)
+{
+    const v4f zero = splat(0.0f), one = splat(1.0f), scale = splat(1.0f / 2147483648.0f);
+    const int32_t top = (int32_t) 0x80000000u;
+    const v4i sign = { top, top, top, top };
+    v4u p[W], d[W];
+    v4f e[W], l[W], r[W];
+    for (int k = 0; k < W; ++k) {
+        p[k] = *(const v4u*) (phase + 4 * k); d[k] = *(const v4u*) (inc + 4 * k);
+        e[k] = *(const v4f*) (edge + 4 * k); l[k] = *(const v4f*) (gL + 4 * k); r[k] = *(const v4f*) (gR + 4 * k);
+    }
+    for (int n = 0; n < ns; ++n) {
+        v4f sl = aL[n], sr = aR[n];
+        for (int k = 0; k < W; ++k) {
+            p[k] += d[k];
+            const v4f x = __builtin_convertvector((v4i) p[k], v4f) * scale;
+            const v4f mag = (v4f) ((v4i) x & ~sign);
+            v4f c = one - (one - mag) * e[k];
+            c = (c > zero) ? c : zero;
+            const v4f fix = c * c;
+            const v4f s = x - (v4f) ((v4i) fix | ((v4i) x & sign));
+            sl += s * l[k];
+            sr += s * r[k];
+        }
+        aL[n] = sl; aR[n] = sr;
+    }
+    for (int k = 0; k < W; ++k) *(v4u*) (phase + 4 * k) = p[k];
+}
+
+// ns is at most 16, one control tick
+inline void renderSaws(uint32_t* phase, const uint32_t* inc, const float* edge, const float* gL, const float* gR,
                        int total4, float* outL, float* outR, int ns)
 {
-    // Saws are walked in blocks of 256 so each block stays in the fastest cache for the whole tick.
-    const v4f one = { 1, 1, 1, 1 }, zero = { 0, 0, 0, 0 }, mone = { -1, -1, -1, -1 }, two = { 2, 2, 2, 2 };
-    for (int n = 0; n < ns; ++n) { outL[n] = 0; outR[n] = 0; }
-    for (int c0 = 0; c0 < total4; c0 += 256) {
-        const int c1 = c0 + 256 < total4 ? c0 + 256 : total4;
-        for (int n = 0; n < ns; ++n) {
-            v4f aL = zero, aR = zero;
-            for (int i = c0; i < c1; i += 4) {
-                v4f p = *(const v4f*) (phase + i) + *(const v4f*) (inc + i);
-                p = p - ((p >= one) ? one : zero);
-                *(v4f*) (phase + i) = p;
-                const v4f ii = *(const v4f*) (invInc + i);
-                const v4f t = p * ii;
-                const v4f a = (t < one) ? t : one;
-                v4f b = t - ii;
-                b = (b > mone) ? b : mone;
-                const v4f ea = one - a, eb = one + b;
-                const v4f s = two * p - one + ea * ea - eb * eb;
-                aL += s * *(const v4f*) (gL + i);
-                aR += s * *(const v4f*) (gR + i);
-            }
-            outL[n] += aL[0] + aL[1] + aL[2] + aL[3];
-            outR[n] += aR[0] + aR[1] + aR[2] + aR[3];
-        }
+#if defined(__aarch64__)
+    constexpr int W = 4; // 32 vector registers
+#else
+    constexpr int W = 2; // 16
+#endif
+    v4f aL[16], aR[16];
+    for (int n = 0; n < ns; ++n) aL[n] = aR[n] = splat(0.0f);
+    int i = 0;
+    for (; i + 4 * W <= total4; i += 4 * W) renderSawGroup<W>(phase + i, inc + i, edge + i, gL + i, gR + i, aL, aR, ns);
+    for (; i < total4; i += 4) renderSawGroup<1>(phase + i, inc + i, edge + i, gL + i, gR + i, aL, aR, ns);
+    for (int n = 0; n < ns; ++n) {
+        outL[n] = aL[n][0] + aL[n][1] + aL[n][2] + aL[n][3];
+        outR[n] = aR[n][0] + aR[n][1] + aR[n][2] + aR[n][3];
     }
 }
 
-inline void computeIncs(float* inc, float* invInc, const float* dr, const float* pos, const float* oct,
+inline void computeIncs(uint32_t* inc, float* edge, const float* dr, const float* pos, const float* oct,
                         float base, float dScale, int total4)
 {
-    const v4f one = { 1, 1, 1, 1 };
-    const v4f vb = { base, base, base, base }, vd = { dScale, dScale, dScale, dScale };
+    const v4f one = splat(1.0f), half = splat(0.5f), vb = splat(base), vd = splat(dScale), full = splat(4294967296.0f);
     for (int i = 0; i < total4; i += 4) {
         const v4f x = vb * *(const v4f*) (oct + i) * (one + *(const v4f*) (pos + i) * vd + *(const v4f*) (dr + i));
-        *(v4f*) (inc + i) = x;
-        *(v4f*) (invInc + i) = one / x;
+        *(v4i*) (inc + i) = __builtin_convertvector(x * full, v4i); // x stays under one half, so this fits
+        *(v4f*) (edge + i) = half / x;
     }
 }
 #else
-inline void renderSaws(float* phase, const float* inc, const float* invInc, const float* gL, const float* gR,
+inline void renderSaws(uint32_t* phase, const uint32_t* inc, const float* edge, const float* gL, const float* gR,
                        int total4, float* outL, float* outR, int ns)
 {
     for (int n = 0; n < ns; ++n) {
         float aL = 0, aR = 0;
         for (int i = 0; i < total4; ++i) {
-            float p = phase[i] + inc[i];
-            if (p >= 1.0f) p -= 1.0f;
-            phase[i] = p;
-            const float t = p * invInc[i];
-            const float a = std::min(t, 1.0f), b = std::max(t - invInc[i], -1.0f);
-            const float s = 2.0f * p - 1.0f + (1.0f - a) * (1.0f - a) - (1.0f + b) * (1.0f + b);
+            phase[i] += inc[i];
+            const float x = (float) (int32_t) phase[i] * (1.0f / 2147483648.0f);
+            const float c = std::max(0.0f, 1.0f - (1.0f - std::fabs(x)) * edge[i]);
+            const float s = x < 0 ? x + c * c : x - c * c;
             aL += s * gL[i]; aR += s * gR[i];
         }
         outL[n] = aL; outR[n] = aR;
     }
 }
-inline void computeIncs(float* inc, float* invInc, const float* dr, const float* pos, const float* oct,
+inline void computeIncs(uint32_t* inc, float* edge, const float* dr, const float* pos, const float* oct,
                         float base, float dScale, int total4)
 {
-    for (int i = 0; i < total4; ++i) { inc[i] = base * oct[i] * (1.0f + pos[i] * dScale + dr[i]); invInc[i] = 1.0f / inc[i]; }
+    for (int i = 0; i < total4; ++i) {
+        const float x = base * oct[i] * (1.0f + pos[i] * dScale + dr[i]);
+        inc[i] = (uint32_t) (x * 4294967296.0f); edge[i] = 0.5f / x;
+    }
 }
 #endif
 
@@ -342,6 +370,68 @@ struct Filter {
         return (mLp * v2 + mBp * v1 + mHp * hp) * post;
     }
 
+    // One control tick of both channels, in place. Same arithmetic as tick(), left and right side by side.
+    void process(float* l, float* r, int n)
+    {
+#if defined(__GNUC__) || defined(__clang__)
+        auto pair = [](float a, float b) { return v4f { a, b, 0.0f, 0.0f }; };
+        auto vtanh = [](v4f x) {
+            const v4f hi = splat(3.0f), lo = splat(-3.0f);
+            x = (x > hi) ? hi : x; x = (x < lo) ? lo : x;
+            const v4f x2 = x * x;
+            return x * (splat(27.0f) + x2) / (splat(27.0f) + splat(9.0f) * x2);
+        };
+        const v4f half = splat(0.5f), vPost = splat(post), vDrv = splat(drv);
+        if (type == fLadder) {
+            v4f s0 = pair(ch[0].s[0], ch[1].s[0]), s1 = pair(ch[0].s[1], ch[1].s[1]), s2 = pair(ch[0].s[2], ch[1].s[2]), s3 = pair(ch[0].s[3], ch[1].s[3]);
+            v4f prev = pair(ch[0].xPrev, ch[1].xPrev);
+            const v4f vG = splat(G), g3 = splat(G * G * G), g2 = splat(G * G), rest = splat(1.0f - G), vk4 = splat(k), den = splat(kden);
+            const v4f m0 = splat(mix[0]), m1 = splat(mix[1]), m2 = splat(mix[2]), m3 = splat(mix[3]), m4 = splat(mix[4]);
+            auto core = [&](v4f x) {
+                const v4f sig = (g3 * s0 + g2 * s1 + vG * s2 + s3) * rest;
+                const v4f u = vtanh((x * vDrv - vk4 * sig) * den);
+                v4f v = (u - s0) * vG; const v4f y0 = v + s0; s0 = y0 + v;
+                v = (y0 - s1) * vG; const v4f y1 = v + s1; s1 = y1 + v;
+                v = (y1 - s2) * vG; const v4f y2 = v + s2; s2 = y2 + v;
+                v = (y2 - s3) * vG; const v4f y3 = v + s3; s3 = y3 + v;
+                return (m0 * u + m1 * y0 + m2 * y1 + m3 * y2 + m4 * y3) * vPost;
+            };
+            for (int i = 0; i < n; ++i) {
+                const v4f x = pair(l[i], r[i]);
+                v4f y;
+                if (twice) { const v4f a = core(half * (x + prev)); prev = x; y = half * (a + core(x)); }
+                else y = core(x);
+                l[i] = y[0]; r[i] = y[1];
+            }
+            for (int c = 0; c < 2; ++c) { ch[c].s[0] = s0[c]; ch[c].s[1] = s1[c]; ch[c].s[2] = s2[c]; ch[c].s[3] = s3[c]; ch[c].xPrev = prev[c]; }
+            return;
+        }
+        if (type == fState || type == fScream) {
+            const bool scream = type == fScream;
+            v4f i1 = pair(ch[0].ic1, ch[1].ic1), i2 = pair(ch[0].ic2, ch[1].ic2), prev = pair(ch[0].xPrev, ch[1].xPrev);
+            const v4f A1 = splat(a1), A2 = splat(a2), A3 = splat(a3), K = splat(k), two = splat(2.0f), three = splat(3.0f), third = splat(1.0f / 3.0f);
+            const v4f L = splat(mLp), B = splat(mBp), H = splat(mHp);
+            auto core = [&](v4f x) {
+                x = scream ? vtanh(x * vDrv + splat(0.18f)) - splat(0.178f) : vtanh(x * vDrv);
+                const v4f v3 = x - i2, v1 = A1 * i1 + A2 * v3, v2 = i2 + A2 * i1 + A3 * v3;
+                i1 = two * v1 - i1; i2 = two * v2 - i2;
+                if (scream) { i1 = three * vtanh(i1 * third); i2 = three * vtanh(i2 * third); }
+                return (L * v2 + B * v1 + H * (x - K * v1 - v2)) * vPost;
+            };
+            for (int i = 0; i < n; ++i) {
+                const v4f x = pair(l[i], r[i]);
+                v4f y;
+                if (twice) { const v4f a = core(half * (x + prev)); prev = x; y = half * (a + core(x)); }
+                else y = core(x);
+                l[i] = y[0]; r[i] = y[1];
+            }
+            for (int c = 0; c < 2; ++c) { ch[c].ic1 = i1[c]; ch[c].ic2 = i2[c]; ch[c].xPrev = prev[c]; }
+            return;
+        }
+#endif
+        for (int i = 0; i < n; ++i) { l[i] = tick(l[i], 0); r[i] = tick(r[i], 1); }
+    }
+
     inline float tick(float x, int chan)
     {
         Ch& c = ch[chan];
@@ -368,11 +458,11 @@ struct Filter {
                 if (rp >= (float) n) rp -= (float) n; // a tiny negative rounds up to exactly n
                 const int i0 = (int) rp;
                 const float fr = rp - (float) i0;
-                const float d = c.buf[(size_t) i0] * (1.0f - fr) + c.buf[(size_t) ((i0 + 1) % n)] * fr;
+                const float d = c.buf[(size_t) i0] * (1.0f - fr) + c.buf[(size_t) (i0 + 1 < n ? i0 + 1 : 0)] * fr;
                 c.damp += combDamp * (d - c.damp);
                 const float y = fastTanh(x * drv * 0.5f + combFb * c.damp) * 2.0f;
                 c.buf[(size_t) c.w] = y * 0.5f;
-                c.w = (c.w + 1) % n;
+                if (++c.w == n) c.w = 0;
                 return y * post;
             }
             case fVowel: {
@@ -412,13 +502,34 @@ struct Env {
     }
 };
 
+// The envelope's per-sample steps, worked out once per control tick instead of once per sample.
+struct EnvSteps {
+    float a, d, s, r;
+    EnvSteps(float att, float dec, float sus, float rel, float sr)
+        : a(1.0f - std::exp(-1.0f / (att * sr))), d(1.0f - std::exp(-1.0f / (dec * sr * 0.35f))), s(sus), r(1.0f - std::exp(-1.0f / (rel * sr * 0.35f))) {}
+};
+inline float envTick(Env& e, const EnvSteps& c)
+{
+    switch (e.stage) {
+        case 1: e.v += c.a * (1.3f - e.v); if (e.v >= 1.0f) { e.v = 1.0f; e.stage = 2; } break;
+        case 2: e.v += c.d * (c.s - e.v); break;
+        case 3: e.v += c.r * (0.0f - e.v); if (e.v < 0.0002f) { e.v = 0; e.stage = 0; } break;
+        default: break;
+    }
+    return e.v;
+}
+
 // ------------------------------------------------------------------ delay
 struct PingDelay {
     std::vector<float> bl, br;
     int w = 0;
     float lpL = 0, lpR = 0, cur = 12000;
     float sr = 48000;
-    void prepare(float sampleRate) { sr = sampleRate; bl.assign((size_t) (sr * 4.1f), 0.0f); br = bl; w = 0; lpL = lpR = 0; }
+    void prepare(float sampleRate)
+    {
+        sr = sampleRate; bl.assign((size_t) (sr * 4.1f), 0.0f); br = bl; w = 0; lpL = lpR = 0;
+        cur = std::min(cur, (float) bl.size() - 8.0f); // it glides, so a longer delay from a higher rate would still be in here
+    }
     void reset() { std::fill(bl.begin(), bl.end(), 0.0f); std::fill(br.begin(), br.end(), 0.0f); lpL = lpR = 0; }
     inline float read(const std::vector<float>& b, float d) const
     {
@@ -428,7 +539,7 @@ struct PingDelay {
         if (rp >= (float) n) rp -= (float) n; // a tiny negative rounds up to exactly n
         const int i0 = (int) rp;
         const float f = rp - (float) i0;
-        return b[(size_t) i0] * (1 - f) + b[(size_t) ((i0 + 1) % n)] * f;
+        return b[(size_t) i0] * (1 - f) + b[(size_t) (i0 + 1 < n ? i0 + 1 : 0)] * f;
     }
     inline void process(float& l, float& r, float seconds, float fb, float mix)
     {
@@ -439,7 +550,7 @@ struct PingDelay {
         lpR += 0.45f * (dr - lpR);
         bl[(size_t) w] = 0.7f * (l + r) * 0.5f * 1.4f + fb * lpR;
         br[(size_t) w] = fb * lpL;
-        w = (w + 1) % (int) bl.size();
+        if (++w == (int) bl.size()) w = 0;
         l += mix * dl;
         r += mix * dr;
     }
@@ -463,7 +574,7 @@ struct Hyper {
         if (rp >= (float) n) rp -= (float) n; // a tiny negative rounds up to exactly n
         const int i0 = (int) rp;
         const float f = rp - (float) i0;
-        return b[(size_t) i0] * (1 - f) + b[(size_t) ((i0 + 1) % n)] * f;
+        return b[(size_t) i0] * (1 - f) + b[(size_t) (i0 + 1 < n ? i0 + 1 : 0)] * f;
     }
     inline void process(float& l, float& r, float amount, float detune)
     {
@@ -479,7 +590,7 @@ struct Hyper {
             const float d = baseMs[k] * 0.001f * sr + depth * (tri * (1.5f - 0.5f * tri * tri)); // rounded triangle
             t[k] = tap((k & 1) ? br : bl, d);
         }
-        w = (w + 1) % (int) bl.size();
+        if (++w == (int) bl.size()) w = 0;
         const float dry = 1.0f - 0.3f * amount, wet = amount * 0.5f;
         l = l * dry + wet * (t[0] + t[2] + 0.4f * t[1]);
         r = r * dry + wet * (t[1] + t[3] + 0.4f * t[0]);
@@ -489,21 +600,26 @@ struct Hyper {
 // ------------------------------------------------------------------ compressor
 // One control. More means a lower threshold and more make-up, so it gets denser, not quieter.
 struct Compressor {
-    float env = 0, sr = 48000;
-    float reduction = 0; // dB, for anyone who wants to show it
-    void prepare(float sampleRate) { sr = sampleRate; env = 0; }
-    inline void process(float& l, float& r, float amount)
+    float env = 0, sr = 48000, up = 0, down = 0;
+    float slope = 0, thrLin = 1, makeup = 1;
+    void prepare(float sampleRate)
+    {
+        sr = sampleRate; env = 0;
+        up = 1.0f - std::exp(-1.0f / (0.004f * sr));
+        down = 1.0f - std::exp(-1.0f / (0.14f * sr));
+    }
+    void set(float amount) // once per control tick
+    {
+        const float thr = -4.0f - 24.0f * amount, ratio = 1.5f + 4.5f * amount;
+        slope = 1.0f - 1.0f / ratio;
+        thrLin = std::pow(10.0f, thr / 20.0f);
+        makeup = std::pow(10.0f, -thr * slope * 0.55f / 20.0f);
+    }
+    inline void process(float& l, float& r)
     {
         const float peak = std::max(std::fabs(l), std::fabs(r));
-        const float c = peak > env ? 1.0f - std::exp(-1.0f / (0.004f * sr)) : 1.0f - std::exp(-1.0f / (0.14f * sr));
-        env += c * (peak - env);
-        const float thr = -4.0f - 24.0f * amount;
-        const float ratio = 1.5f + 4.5f * amount;
-        const float lvl = 20.0f * std::log10(env + 1e-6f);
-        const float over = lvl - thr;
-        reduction = over > 0 ? over * (1.0f - 1.0f / ratio) : 0.0f;
-        const float makeup = -thr * (1.0f - 1.0f / ratio) * 0.55f;
-        const float g = std::pow(10.0f, (makeup - reduction) / 20.0f);
+        env += (peak > env ? up : down) * (peak - env);
+        const float g = env > thrLin ? makeup * std::pow(env / thrLin, -slope) : makeup;
         l *= g; r *= g;
     }
 };
@@ -524,6 +640,9 @@ struct Reverb {
         static const float apMs[4] = { 4.77f, 3.59f, 12.73f, 9.31f };
         for (int i = 0; i < 4; ++i) ap[i].assign((size_t) (apMs[i] * 0.001f * sr) + 2, 0.0f);
         for (auto& p : pre) p.assign((size_t) (0.025f * sr) + 2, 0.0f);
+        for (int& i : lw) i = 0; // the write positions must not outlive a longer buffer
+        for (int& i : apw) i = 0;
+        prew = 0;
         reset();
     }
     void reset()
@@ -540,7 +659,7 @@ struct Reverb {
         const float d = b[(size_t) apw[i]];
         const float y = d - 0.6f * x;
         b[(size_t) apw[i]] = x + 0.6f * y;
-        apw[i] = (apw[i] + 1) % (int) b.size();
+        if (++apw[i] == (int) b.size()) apw[i] = 0;
         return y;
     }
     inline void process(float& l, float& r, float size, float damp, float mix)
@@ -559,7 +678,7 @@ struct Reverb {
         // predelay + diffusion
         float inL = pre[0][(size_t) prew], inR = pre[1][(size_t) prew];
         pre[0][(size_t) prew] = l; pre[1][(size_t) prew] = r;
-        prew = (prew + 1) % (int) pre[0].size();
+        if (++prew == (int) pre[0].size()) prew = 0;
         inL = allpass(1, allpass(0, inL));
         inR = allpass(3, allpass(2, inR));
         float out[N];
@@ -572,7 +691,7 @@ struct Reverb {
             if (rp >= (float) n) rp -= (float) n; // a tiny negative rounds up to exactly n
             const int i0 = (int) rp;
             const float f = rp - (float) i0;
-            const float v = line[i][(size_t) i0] * (1 - f) + line[i][(size_t) ((i0 + 1) % n)] * f;
+            const float v = line[i][(size_t) i0] * (1 - f) + line[i][(size_t) (i0 + 1 < n ? i0 + 1 : 0)] * f;
             lp[i] += dampC * (v - lp[i]);
             out[i] = lp[i] * gd[i];
             sum += out[i];
@@ -582,7 +701,7 @@ struct Reverb {
         for (int i = 0; i < N; ++i) {
             const float fbk = out[i] - sum;
             line[i][(size_t) lw[i]] = fbk + ((i & 1) ? inR : inL) * 0.5f;
-            lw[i] = (lw[i] + 1) % (int) line[i].size();
+            if (++lw[i] == (int) line[i].size()) lw[i] = 0;
             if (i & 1) wr += out[i]; else wl += out[i];
         }
         l += mix * wl * 0.6f;

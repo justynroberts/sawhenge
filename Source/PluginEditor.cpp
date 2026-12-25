@@ -32,7 +32,7 @@ Theme Theme::make(bool dark)
     if (dark) {
         t.bg = juce::Colour(0xff20262b); t.raise = juce::Colour(0xff283037); t.text = juce::Colour(0xffe9e4d8);
         t.muted = juce::Colour(0xff9aa6ac); t.line = juce::Colour(0xff3b464e); t.accent = juce::Colour(0xffff7a3a);
-        t.stone = juce::Colour(0xff12171a); t.sky = juce::Colour(0xff252c32);
+        t.stone = juce::Colour(0xff4d5459); t.sky = juce::Colour(0xff252c32);
     } else {
         t.bg = juce::Colour(0xffe4e7e5); t.raise = juce::Colour(0xffd8dcda); t.text = juce::Colour(0xff1a2024);
         t.muted = juce::Colour(0xff515d64); t.line = juce::Colour(0xffb7bfbf); t.accent = juce::Colour(0xffc2410c);
@@ -276,7 +276,8 @@ void HengeView::paint(juce::Graphics& g)
     }
     g.fillRect(0.0f, ground - 1.0f, w, 2.0f);
 
-    // ---- under the ground: every saw on a cents rule
+    // ---- under the ground: every saw on a cents rule. The animation only redraws what is above it.
+    if ((float) g.getClipBounds().getBottom() <= ground + 1.0f) return;
     const float half = juce::jmin(cx - 8.0f, w - cx - 8.0f, 330.0f);
     const float pxPerCent = half / 125.0f;
     g.setFont(ed.fonts.t(11.0f));
@@ -620,7 +621,8 @@ void SawhengeEditor::timerCallback()
         henge.time += 0.1;
         const int w = proc.scopeWrite.load(std::memory_order_relaxed);
         for (int i = 0; i < SawhengeProcessor::kScope; ++i) scope[i] = proc.scope[(w + i) & (SawhengeProcessor::kScope - 1)];
-        henge.repaint();
+        if (dirty || std::abs(det - lastDetune) > 1e-4f) henge.repaint();
+        else henge.repaint(0, 0, henge.getWidth(), henge.getHeight() - 29);
     } else if (sounding == 0 && (dirty || std::abs(det - lastDetune) > 1e-4f)) henge.repaint();
     else if (dirty) henge.repaint();
     lastDetune = det;

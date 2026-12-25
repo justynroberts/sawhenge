@@ -8,6 +8,10 @@
 #include <thread>
 #if defined(__APPLE__)
 #include <fenv.h>
+#include <mach/mach_time.h>
+#include <mach/thread_act.h>
+#include <mach/thread_policy.h>
+#include <pthread.h>
 #elif defined(__SSE__)
 #include <xmmintrin.h>
 #endif
@@ -30,22 +34,40 @@ inline void flushDenormals()
 #endif
 }
 
+// The audio thread waits for the helper threads, so on a busy machine they must not queue behind ordinary work.
+inline void raiseToAudioPriority()
+{
+#if defined(__APPLE__)
+    mach_timebase_info_data_t tb;
+    mach_timebase_info(&tb);
+    const double ticksPerMs = 1.0e6 * (double) tb.denom / (double) tb.numer;
+    thread_time_constraint_policy_data_t policy;
+    policy.period = 0;
+    policy.computation = (uint32_t) (1.0 * ticksPerMs);
+    policy.constraint = (uint32_t) (3.0 * ticksPerMs);
+    policy.preemptible = 1;
+    if (thread_policy_set(pthread_mach_thread_np(pthread_self()), THREAD_TIME_CONSTRAINT_POLICY,
+                          (thread_policy_t) &policy, THREAD_TIME_CONSTRAINT_POLICY_COUNT) != KERN_SUCCESS)
+        pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
+#endif
+}
+
 struct Voice {
     bool active = false, held = false, sustained = false;
     int note = -1;
     float vel = 0;
     uint64_t age = 0;
     float curNote = 60, targetNote = 60;
-    alignas(16) float phase[kSawBuf];
-    alignas(16) float inc[kSawBuf];
-    alignas(16) float invInc[kSawBuf];
+    alignas(16) uint32_t phase[kSawBuf];
+    alignas(16) uint32_t inc[kSawBuf];
+    alignas(16) float edge[kSawBuf];
     alignas(16) float dr[kSawBuf];
     int driftCursor = 0;
     Rng rng;
     Env amp, flt;
     Filter f1, f2;
-    float subPhase = 0, airL = 0, airR = 0;
-    Voice() { for (int i = 0; i < kSawBuf; ++i) { phase[i] = 0; inc[i] = 0.01f; invInc[i] = 100; dr[i] = 0; } }
+    float subSin = 0, subCos = 1, airL = 0, airR = 0;
+    Voice() { for (int i = 0; i < kSawBuf; ++i) { phase[i] = phaseFromUnit(0); inc[i] = 42949673u; edge[i] = 50; dr[i] = 0; } }
 };
 
 class Engine {
@@ -185,6 +207,7 @@ private:
     float sm[kNumParams];
     float layoutKey[6] = { -1, 0, 0, 0, 0, 0 };
     int tickPos = 0;
+    int quiet = 0; // samples of silence so far
     uint64_t clock = 0;
     float bend = 0, wheel = 0, lastNote = -1;
     bool pedal = false;
@@ -205,7 +228,11 @@ private:
     std::condition_variable poolCv;
     uint64_t generation = 0;
     bool quit = false;
-    std::atomic<int> nextJob { 1 << 20 }, jobCount { 0 }, remaining { 0 }, activeWorkers { 0 };
+    // Segment number, job count and next job in one word. A worker claims a job by swapping the whole word,
+    // so one that wakes late can never take a job using a count or index from another segment.
+    std::atomic<uint64_t> ticket { 0 };
+    std::atomic<int> remaining { 0 }, activeWorkers { 0 };
+    uint32_t segment = 0;
 
     void pushStack(int n) { popStack(n); if (stackN < 32) stack[stackN++] = n; }
     void popStack(int n)
@@ -221,10 +248,10 @@ private:
         v.note = note; v.vel = vel; v.held = true; v.sustained = false; v.age = ++clock;
         if (fresh) {
             const float scatter = target[pPhase];
-            for (int i = 0; i < kSawBuf; ++i) { v.phase[i] = v.rng.next() * scatter * 0.999f; v.dr[i] = 0; }
+            for (int i = 0; i < kSawBuf; ++i) { v.phase[i] = phaseFromUnit(v.rng.next() * scatter * 0.999f); v.dr[i] = 0; }
             v.f1.reset(); v.f2.reset();
             v.amp = Env(); v.flt = Env();
-            v.subPhase = 0; v.airL = v.airR = 0;
+            v.subSin = 0; v.subCos = 1; v.airL = v.airR = 0;
         }
         v.active = true;
     }
@@ -272,17 +299,21 @@ private:
 
     void runJobs()
     {
+        uint64_t t = ticket.load(std::memory_order_acquire);
         for (;;) {
-            const int i = nextJob.fetch_add(1);
-            if (i >= jobCount.load()) break;
-            renderVoiceSegment(voices[jobVoice[i]], jobVoice[i]);
-            remaining.fetch_sub(1);
+            const int next = (int) (t & 0xffff), count = (int) ((t >> 16) & 0xffff);
+            if (next >= count) return;
+            if (!ticket.compare_exchange_weak(t, t + 1, std::memory_order_acq_rel, std::memory_order_acquire)) continue;
+            renderVoiceSegment(voices[jobVoice[next]], jobVoice[next]);
+            remaining.fetch_sub(1, std::memory_order_release);
+            t = ticket.load(std::memory_order_acquire);
         }
     }
 
     void workerLoop(int id)
     {
         flushDenormals();
+        raiseToAudioPriority();
         uint64_t seen = 0;
         for (;;) {
             {
@@ -319,22 +350,20 @@ private:
         const int cores = std::max(1, std::min(8, (int) target[pThreads]));
         const int helpers = std::min({ cores - 1, (int) workers.size(), jobs - 1 });
         if (helpers > 0 && jobs * tab.total >= 1024) {
-            // publish order matters: data first, the job index last
-            nextJob.store(1 << 20);
-            jobCount.store(jobs);
-            remaining.store(jobs);
+            remaining.store(jobs, std::memory_order_relaxed);
             activeWorkers.store(helpers);
-            nextJob.store(0);
+            ticket.store(((uint64_t) ++segment << 32) | ((uint64_t) jobs << 16), std::memory_order_release);
             { std::lock_guard<std::mutex> lk(poolMutex); ++generation; }
             poolCv.notify_all();
             runJobs();
-            while (remaining.load() > 0) std::this_thread::yield();
-            nextJob.store(1 << 20);
+            while (remaining.load(std::memory_order_acquire) > 0) std::this_thread::yield();
         } else {
             for (int j = 0; j < jobs; ++j) renderVoiceSegment(voices[jobVoice[j]], jobVoice[j]);
         }
 
         for (int i = 0; i < n; ++i) { outL[i] = 0; outR[i] = 0; }
+        if (jobs > 0) quiet = 0;
+        else if (quiet > (int) (sr * 5.0f)) return; // nothing playing and the tails have died away
         for (int j = 0; j < jobs; ++j) {
             const float* l = vbuf.data() + (size_t) (jobVoice[j] * 2 * kSeg);
             const float* r = l + kSeg;
@@ -347,14 +376,16 @@ private:
             const float dSec = beats[std::max(0, std::min(5, (int) p[pDlyTime]))] * 60.0f / std::max(40.0f, bpm);
             const float vol = std::pow(10.0f, p[pVolume] / 20.0f);
             const bool dOn = p[pDlyMix] > 0.0005f, rOn = p[pRevMix] > 0.0005f, hOn = p[pHyper] > 0.0005f, cOn = p[pComp] > 0.0005f;
+            if (cOn) comp.set(p[pComp]);
             for (int i = chunkPos[c]; i < chunkPos[c] + chunkLen[c]; ++i) {
                 float l = outL[i], r = outR[i];
                 if (hOn) hyper.process(l, r, p[pHyper], p[pHyperDet]);
-                if (cOn) comp.process(l, r, p[pComp]);
+                if (cOn) comp.process(l, r);
                 if (dOn) delay.process(l, r, dSec, p[pDlyFb], p[pDlyMix]);
                 if (rOn) reverb.process(l, r, p[pRevSize], p[pRevDamp], p[pRevMix]);
                 outL[i] = softLimit(l * vol);
                 outR[i] = softLimit(r * vol);
+                quiet = std::fabs(l) + std::fabs(r) > 1e-6f ? 0 : quiet + 1;
             }
         }
     }
@@ -383,26 +414,33 @@ private:
             d = d * 0.7f + v.rng.bipolar() * dAmt * 0.6f;
         }
 
-        computeIncs(v.inc, v.invInc, v.dr, tab.pos, tab.oct, base, dScale, tab.total4);
+        computeIncs(v.inc, v.edge, v.dr, tab.pos, tab.oct, base, dScale, tab.total4);
         float bl[kTick], br[kTick];
-        renderSaws(v.phase, v.inc, v.invInc, tab.gL, tab.gR, tab.total4, bl, br, ns);
+        renderSaws(v.phase, v.inc, v.edge, tab.gL, tab.gR, tab.total4, bl, br, ns);
 
         // air: high-pass tracking the note, takes the rumble out of the beating
         const float air = sm[pAir];
         const float airC = 1.0f - std::exp(-2.0f * kPi * std::min(0.2f, base * 0.85f));
         const float sub = sm[pSub] * 0.75f, noise = sm[pNoise] * 0.45f;
-        const float subInc = base * 0.5f;
+        const float turnC = std::cos(kPi * base), turnS = std::sin(kPi * base); // the sub sine, an octave down
         for (int i = 0; i < ns; ++i) {
             v.airL += airC * (bl[i] - v.airL);
             v.airR += airC * (br[i] - v.airR);
             bl[i] -= air * v.airL;
             br[i] -= air * v.airR;
             if (sub > 0.0f) {
-                v.subPhase += subInc; if (v.subPhase >= 1.0f) v.subPhase -= 1.0f;
-                const float s = std::sin(2.0f * kPi * v.subPhase) * sub;
+                const float sn = v.subSin * turnC + v.subCos * turnS;
+                v.subCos = v.subCos * turnC - v.subSin * turnS;
+                v.subSin = sn;
+                const float s = sn * sub;
                 bl[i] += s; br[i] += s;
             }
             if (noise > 0.0f) { bl[i] += v.rng.bipolar() * noise; br[i] += v.rng.bipolar() * noise; }
+        }
+
+        if (sub > 0.0f) { // keep the rotating pair at unit length
+            const float fix = 1.5f - 0.5f * (v.subSin * v.subSin + v.subCos * v.subCos);
+            v.subSin *= fix; v.subCos *= fix;
         }
 
         // filters
@@ -420,20 +458,19 @@ private:
         }
         const float route = (t1 != fOff && t2 != fOff) ? sm[pRoute] : 0.0f;
         const float velGain = (1.0f - sm[pVelAmp] + sm[pVelAmp] * v.vel) * 0.42f;
-        const float aA = sm[pAmpA], aD = sm[pAmpD], aS = sm[pAmpS], aR = sm[pAmpR];
+        const EnvSteps amp(sm[pAmpA], sm[pAmpD], sm[pAmpS], sm[pAmpR], sr);
+        if (t2 != fOff) {
+            float yl[kTick], yr[kTick]; // after filter 1
+            for (int i = 0; i < ns; ++i) { yl[i] = bl[i]; yr[i] = br[i]; }
+            if (t1 != fOff) v.f1.process(yl, yr, ns);
+            for (int i = 0; i < ns; ++i) { bl[i] = yl[i] + route * (bl[i] - yl[i]); br[i] = yr[i] + route * (br[i] - yr[i]); }
+            v.f2.process(bl, br, ns);
+            for (int i = 0; i < ns; ++i) { bl[i] += route * yl[i]; br[i] += route * yr[i]; }
+        } else if (t1 != fOff) v.f1.process(bl, br, ns);
         for (int i = 0; i < ns; ++i) {
-            float l = bl[i], r = br[i];
-            float yl = l, yr = r;
-            if (t1 != fOff) { yl = v.f1.tick(l, 0); yr = v.f1.tick(r, 1); }
-            if (t2 != fOff) {
-                const float il = yl + route * (l - yl), ir = yr + route * (r - yr);
-                const float zl = v.f2.tick(il, 0), zr = v.f2.tick(ir, 1);
-                yl = zl + route * yl;
-                yr = zr + route * yr;
-            }
-            const float e = v.amp.tick(aA, aD, aS, aR, sr, 1.0f) * velGain;
-            outL[i] = yl * e;
-            outR[i] = yr * e;
+            const float e = envTick(v.amp, amp) * velGain;
+            outL[i] = bl[i] * e;
+            outR[i] = br[i] * e;
         }
         if (v.amp.idle()) { v.active = false; v.held = false; }
     }
