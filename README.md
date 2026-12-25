@@ -98,7 +98,7 @@ Order is Hyper, Compress, Delay, Reverb, then a soft limiter.
 
 ## Playing
 
-- 102 factory patches in seven groups, level-matched. The arrows step through them, the name opens the list.
+- 157 factory patches in seven groups, level-matched. The arrows step through them, the name opens the list.
 - Save and Load sit next to the patch name. Patches are `.sawhenge` files, kept by default in `Documents/Fintonlabs/Sawhenge Patches`, and anything in that folder also shows under "Your patches".
 - Drag a row sideways to change it. Shift drags finely, double-click resets, the mouse wheel and arrow keys work too.
 - Every control is a host automation parameter. Pitch bend, mod wheel (to cutoff) and sustain pedal are wired in.
