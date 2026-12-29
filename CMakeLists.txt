@@ -42,6 +42,18 @@ juce_add_plugin(Sawhenge
     VST3_CATEGORIES Instrument Synth
     AU_MAIN_TYPE kAudioUnitType_MusicDevice)
 
+# CLAP, through clap-juce-extensions: a local checkout with -DSAWHENGE_CLAP_PATH, otherwise the pinned commit is fetched.
+# CLAP_ID never changes: hosts find the plug-in by it.
+set(SAWHENGE_CLAP_PATH "" CACHE PATH "Path to a clap-juce-extensions checkout (optional)")
+if(SAWHENGE_CLAP_PATH)
+    add_subdirectory("${SAWHENGE_CLAP_PATH}" clap-juce-extensions EXCLUDE_FROM_ALL)
+else()
+    include(FetchContent)
+    FetchContent_Declare(clap-juce-extensions GIT_REPOSITORY https://github.com/free-audio/clap-juce-extensions.git GIT_TAG 7adee3a1bd4684d4caa5601100e364abccff4b4d)
+    FetchContent_MakeAvailable(clap-juce-extensions)
+endif()
+clap_juce_extensions_plugin(TARGET Sawhenge CLAP_ID "com.fintonlabs.sawhenge" CLAP_FEATURES instrument synthesizer)
+
 juce_add_binary_data(SawhengeAssets SOURCES
     assets/Archivo-Text.ttf assets/Archivo-Strong.ttf assets/Archivo-Hero.ttf)
 set_target_properties(SawhengeAssets PROPERTIES POSITION_INDEPENDENT_CODE ON)

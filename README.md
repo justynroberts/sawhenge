@@ -4,19 +4,31 @@ A supersaw synth that goes a long way past seven. Up to 2,048 band-limited saws 
 (1,024 in the main stack, 512 an octave down, 512 an octave up), two filters with five models,
 and a blade that rises behind the stones while you play.
 
-A Fintonlabs plugin. macOS, VST3 and AU, plus a standalone app. Built with JUCE 8 and CMake.
+A Fintonlabs plugin. VST3, AU, CLAP and a standalone app on macOS; VST3 and CLAP on Windows. Built with JUCE 8 and CMake.
 
 ![Dark](docs/sawhenge-dark.png)
 ![Light](docs/sawhenge-light.png)
 
 `docs/sawhenge-demo.wav` is rendered straight from the engine.
 
+## Quick start
+
+1. Install it with [Audio by Fintonlabs](https://github.com/justynroberts/audio-by-fintonlabs/releases/latest) (Mac and Windows), or take the disk image from this repo's releases. Then quit and reopen your music software so it sees the plug-in.
+2. Add Sawhenge to a MIDI or instrument track and open its window.
+3. It opens on `Colossus`. Play a chord and watch the blade.
+4. Click the patch name to open the list and try `Henge Pluck` from Plucks or `Wall Of Saws` from Pads. The arrows beside the name step through the patches one at a time.
+5. Under Saw, Saws sets how many saws play on each note and Detune spreads them apart. Those two do most of the work.
+6. Under Filter 1, Cutoff makes the sound darker or brighter. The mod wheel moves it too.
+7. Reverb, under Space, adds room and Volume, under Out, sets the level. Drag a row sideways to change it and double-click to put it back.
+8. To keep a sound, press Save beside the patch name. It then shows under Your patches in the list.
+9. If big chords crackle, set Quality to Eco or lower Saws: a large stack on many notes is heavy on the processor.
+
+The rest of this page covers every control in detail.
+
 ## Download
 
-Every push to `main` is built on a Mac by GitHub Actions. Open the latest run under the Actions tab and
-download `Sawhenge-macOS`: a universal VST3, AU and standalone app, with install notes. Tagging a commit
-`v0.4.0` style attaches the same zip to a GitHub Release. The builds are unsigned, so see `INSTALL.txt`
-in the zip for the one Terminal line macOS needs.
+The easiest way is [Audio by Fintonlabs](https://github.com/justynroberts/audio-by-fintonlabs), which installs it on Mac and Windows and keeps it
+up to date. For a Mac there is also a signed disk image under [Releases](https://github.com/justynroberts/sawhenge/releases/latest).
 
 ## Build
 
@@ -125,5 +137,6 @@ After editing `core/Presets.h` run `tools/calibrate.sh` to level-match the patch
 
 ## Licences
 
+Sawhenge's own code is under the MIT licence (`LICENSE`).
 Archivo typeface: SIL Open Font Licence (`assets/OFL-Archivo.txt`). Icons: Tabler Icons, MIT.
 JUCE is AGPLv3 or commercial, which matters if you hand out builds.
